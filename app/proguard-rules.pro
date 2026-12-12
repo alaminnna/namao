@@ -25,6 +25,11 @@
 # ships consumer rules, this is a belt-and-braces keep for its entry points.
 -keep class com.yausername.youtubedl_android.** { *; }
 -keep class com.yausername.youtubedl_common.** { *; }
+# ZipUtils.unzip uses Apache Commons Compress ExtraFieldUtils reflection
+-keep class org.apache.commons.compress.** { *; }
+# libnamao_mdm.so calls rustls-platform-verifier via JNI
+-keep class org.rustls.** { *; }
+-dontwarn org.apache.commons.compress.**
 
 # Room/Moshi generated code keeps its own rules; keep entity/DAO names for
 # safety with reflection-based schema validation.
