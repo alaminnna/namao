@@ -81,11 +81,12 @@ class DownloadCoordinator(
             requiredBytes > largeVideoThreshold ||
                 (mediaInfo.siteName.equals("YouTube", true) && format.height >= 1080)
             )
+        val hasYtDlp = ytDlpDownloadEngine != null && YtDlpRuntime.isReady
         val selectedEngineKey = when {
             isAudioOrMp3 -> route.engine.key // MP3 / Audio always uses fast MDM/Segmented engine
-            settings.downloadEngine == DownloadEngineMode.YTDLP && ytDlpDownloadEngine != null ->
+            settings.downloadEngine == DownloadEngineMode.YTDLP && hasYtDlp ->
                 EngineType.YTDLP.key
-            isLargeVideo && ytDlpDownloadEngine != null ->
+            isLargeVideo && hasYtDlp ->
                 EngineType.YTDLP.key // Large videos use yt-dlp to avoid YouTube/CDN multi-conn 403 blocks
             else -> route.engine.key
         }
@@ -235,7 +236,7 @@ class DownloadCoordinator(
                             executeEngineTransfer(item, tempFile, settings)
                         } catch (retry403: HttpStatusException) {
                             val ytdlp = ytDlpDownloadEngine
-                            if (retry403.code == 403 && ytdlp != null && item.engine != EngineType.YTDLP.key) {
+                            if (retry403.code == 403 && ytdlp != null && YtDlpRuntime.isReady && item.engine != EngineType.YTDLP.key) {
                                 val ytdlpItem = item.copy(engine = EngineType.YTDLP.key)
                                 downloadDao.upsert(ytdlpItem)
                                 runCatching { tempFile.delete() }
@@ -246,7 +247,7 @@ class DownloadCoordinator(
                         }
                     } else {
                         val ytdlp = ytDlpDownloadEngine
-                        if (ytdlp != null && item.engine != EngineType.YTDLP.key) {
+                        if (ytdlp != null && YtDlpRuntime.isReady && item.engine != EngineType.YTDLP.key) {
                             val ytdlpItem = item.copy(engine = EngineType.YTDLP.key)
                             downloadDao.upsert(ytdlpItem)
                             mdmEngine?.discardState(tempFile)
@@ -258,7 +259,7 @@ class DownloadCoordinator(
                     }
                 } else {
                     val ytdlp = ytDlpDownloadEngine
-                    if (ytdlp != null && item.engine != EngineType.YTDLP.key) {
+                    if (ytdlp != null && YtDlpRuntime.isReady && item.engine != EngineType.YTDLP.key) {
                         val ytdlpItem = item.copy(engine = EngineType.YTDLP.key)
                         downloadDao.upsert(ytdlpItem)
                         mdmEngine?.discardState(tempFile)
@@ -272,7 +273,7 @@ class DownloadCoordinator(
                 throw ce
             } catch (engineErr: Throwable) {
                 val ytdlp = ytDlpDownloadEngine
-                if (ytdlp != null && item.engine != EngineType.YTDLP.key) {
+                if (ytdlp != null && YtDlpRuntime.isReady && item.engine != EngineType.YTDLP.key) {
                     val ytdlpItem = item.copy(engine = EngineType.YTDLP.key)
                     downloadDao.upsert(ytdlpItem)
                     mdmEngine?.discardState(tempFile)

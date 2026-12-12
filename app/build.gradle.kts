@@ -78,6 +78,18 @@ android {
     }
   }
 
+  flavorDimensions += "runtime"
+  productFlavors {
+    create("lite") {
+      dimension = "runtime"
+      versionNameSuffix = "-lite"
+    }
+    create("full") {
+      dimension = "runtime"
+      versionNameSuffix = "-full"
+    }
+  }
+
   val buildingBundle = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
   buildTypes {
     release {
@@ -149,9 +161,9 @@ dependencies {
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.browser)
-  // yt-dlp-based extraction (Python runtime + yt-dlp) and FFmpeg binary provider.
-  // Extraction only; actual downloading stays with the MDM engines.
-  implementation(libs.youtubedl.android)
+  // yt-dlp-based extraction & optional default downloader (full flavor only).
+  // Lite flavor omits the 16.8 MB Python/yt-dlp payload to stay <10 MB.
+  "fullImplementation"(libs.youtubedl.android)
   // NOTE: youtubedl-android:ffmpeg intentionally NOT included — measured
   // 132 MB compressed across ABIs for a fallback merge path MediaMuxer
   // covers. Extraction (--dump-single-json) needs no ffmpeg binary.
