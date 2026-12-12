@@ -1,10 +1,12 @@
 package com.example.service
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -12,22 +14,48 @@ import java.nio.ByteBuffer
 
 object MediaMuxerHelper {
 
+    private const val TAG = "MediaMuxerHelper"
+
+    /**
+     * Merges a video-only file and an audio-only file into one container
+     * with Android [MediaMuxer] (zero-copy, native). FFmpeg is deliberately
+     * NOT bundled (it cost ~132 MB across ABIs); if MediaMuxer rejects a
+     * combination the caller fails loudly instead of shipping silent video.
+     */
     suspend fun muxVideoAndAudio(
+        context: Context,
         videoFile: File,
         audioFile: File,
         outputFile: File,
         preferWebm: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
+        // `context` retained for call-site compatibility; merging is pure
+        // MediaExtractor/MediaMuxer (no FFmpeg binary shipped).
+        @Suppress("UNUSED_PARAMETER") val unusedContext = context
+        val ok = muxWithMediaMuxer(videoFile, audioFile, outputFile, preferWebm)
+        if (!ok) {
+            Log.w(TAG, "MediaMuxer merge failed for ${videoFile.name} + ${audioFile.name}")
+            runCatching { outputFile.delete() }
+        }
+        ok
+    }
+
+    private fun muxWithMediaMuxer(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        preferWebm: Boolean,
+    ): Boolean {
         var videoExtractor: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
         var muxer: MediaMuxer? = null
-        try {
+        return try {
             videoExtractor = MediaExtractor().apply { setDataSource(videoFile.absolutePath) }
             audioExtractor = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
 
             val videoTrackIdx = findTrackIndex(videoExtractor, "video/")
             val audioTrackIdx = findTrackIndex(audioExtractor, "audio/")
-            if (videoTrackIdx < 0 || audioTrackIdx < 0) return@withContext false
+            if (videoTrackIdx < 0 || audioTrackIdx < 0) return false
 
             videoExtractor.selectTrack(videoTrackIdx)
             audioExtractor.selectTrack(audioTrackIdx)
@@ -47,7 +75,8 @@ object MediaMuxerHelper {
             copyTrackSamples(audioExtractor, muxer, muxAudioTrack)
             muxer.stop()
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "muxWithMediaMuxer(preferWebm=$preferWebm) failed: ${e.message}", e)
             runCatching { outputFile.delete() }
             false
         } finally {
@@ -67,7 +96,7 @@ object MediaMuxerHelper {
     }
 
     private fun copyTrackSamples(extractor: MediaExtractor, muxer: MediaMuxer, muxTrackIndex: Int) {
-        val buffer = ByteBuffer.allocate(1024 * 1024)
+        val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
         val info = MediaCodec.BufferInfo()
         while (true) {
             val sampleSize = extractor.readSampleData(buffer, 0)

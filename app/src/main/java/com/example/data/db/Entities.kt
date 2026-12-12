@@ -85,3 +85,12 @@ data class RecentLinkEntity(
     val thumbnailUrl: String? = null,
     val detectedAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "extraction_cache")
+data class ExtractionCacheEntity(
+    @PrimaryKey val canonicalUrl: String,
+    val resolvedUrl: String,
+    val payloadJson: String,
+    val cachedAtMs: Long,
+    val expiresAtMs: Long,
+)

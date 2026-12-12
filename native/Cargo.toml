@@ -1,0 +1,95 @@
+o# NAMAO native workspace: the actual mdm-engine sources (vendored, see NOTICE.md)
+# plus namao-mdm, the thin JNI bridge NAMAO's Kotlin code talks to.
+#
+# Pinned from https://github.com/anefzaoui/misterdownloadmanager @ d2fd45b
+# ("README: translations can be fixed on Weblate, in the browser (#2923)").
+# GPL-3.0-or-later — see NOTICE.md and LICENSE-GPL-3.0.txt in this folder.
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/labserver", "namao-mdm"]
+
+[workspace.package]
+version = "0.6.0-pre.1"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-or-later"
+authors = ["Ahmed Nefzaoui"]
+publish = false
+
+[workspace.dependencies]
+# Dependency versions copied verbatim from upstream's root Cargo.toml
+# (misterdownloadmanager @ d2fd45b) so the vendored engine builds with the
+# exact dependency set upstream tests against.
+mdm-engine = { path = "crates/engine", default-features = false }
+# Test-only (mdm-engine's in-src tests): upstream's Range lab server,
+# vendored verbatim under crates/labserver. Never shipped in the APK.
+mdm-labserver = { path = "crates/labserver" }
+anyhow = "1.0.104"
+axum = "0.8.9"
+clap = { version = "4.6.7", features = ["derive"] }
+http-range-header = "1.1.0"
+serde_urlencoded = "0.7.1"
+time = { version = "0.3", default-features = false, features = ["std"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+webpki-root-certs = "1.0.11"
+webpki-roots = "1.0.12"
+bytes = "1.12.1"
+serde_json = "1.0.154"
+futures = "0.3.34"
+percent-encoding = "2.3.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "system-proxy", "socks", "cookies"] }
+cookie_store = { version = "0.22.1", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-util = "0.7.20"
+url = { version = "2.5.8", features = ["serde"] }
+httpdate = "1.0.3"
+sha2 = "0.11.1"
+md-5 = "0.11.0"
+sha1 = "0.11.0"
+crc32fast = "1.5.3"
+flate2 = "1.1.10"
+base64 = "0.23.1"
+hex = "0.4.3"
+suppaftp = { version = "12.2.1", default-features = false, features = ["tokio-rustls-aws-lc-rs", "deprecated"] }
+tokio-socks = "0.5.3"
+hickory-resolver = { version = "0.26.3", default-features = false, features = ["tokio", "tls-aws-lc-rs", "https-aws-lc-rs", "rustls-platform-verifier"] }
+socket2 = { version = "0.6.5", features = ["all"] }
+network-interface = "2.0.5"
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy-system"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7.1"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
+rustix = { version = "1.1.6", features = ["fs"] }
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "3eb5b528b08211844bc5c95c5a4fd169894d52ff" }
+wreq = { version = "=0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "socks", "stream", "gzip", "brotli", "zstd", "deflate"] }
+wreq-util = { version = "=0.2.1", default-features = false, features = ["emulation", "emulation-compression"] }
+rustls-native-certs = "0.8.5"
+
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_Audio",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Ioctl",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

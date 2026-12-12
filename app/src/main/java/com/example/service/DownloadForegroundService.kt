@@ -56,6 +56,9 @@ class DownloadForegroundService : Service() {
 
         if (observerJob == null) {
             val coordinator = (application as NamaoApp).container.downloadCoordinator
+            var lastNotifyMs = 0L
+            var lastTitle = ""
+            var lastCount = -1
             observerJob = scope.launch {
                 coordinator.downloadsFlow.collect { list ->
                     val running = list.filter { DownloadState.fromKey(it.state).isRunning }
@@ -64,14 +67,22 @@ class DownloadForegroundService : Service() {
                         stopSelf()
                     } else {
                         val lead = running.first()
-                        val avgPct = (running.map { it.progress }.average() * 100).toInt().coerceIn(0, 100)
-                        val totalSpeed = running.sumOf { it.speedBps }
-                        val indeterminate = running.all { it.bytesTotal <= 0L }
                         val title = if (running.size == 1) {
                             lead.title
                         } else {
                             "${running.size} active downloads"
                         }
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifyMs < 800L && running.size == lastCount && title == lastTitle) {
+                            return@collect
+                        }
+                        lastNotifyMs = now
+                        lastCount = running.size
+                        lastTitle = title
+
+                        val avgPct = (running.map { it.progress }.average() * 100).toInt().coerceIn(0, 100)
+                        val totalSpeed = running.sumOf { it.speedBps }
+                        val indeterminate = running.all { it.bytesTotal <= 0L }
                         val notif = buildProgressNotification(
                             activeCount = running.size,
                             title = title,

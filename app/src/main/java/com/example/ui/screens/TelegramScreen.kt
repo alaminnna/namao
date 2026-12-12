@@ -120,7 +120,7 @@ fun TelegramScreen(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                                 Text(
-                                    text = "Create a bot with @BotFather, send /start to it or add it to your private channel, then paste your Bot Token & Chat ID. Standard Bot API supports up to 50 MB; enter a self-hosted Bot API Server URL for up to 2 GB.",
+                                    text = "Create a bot with @BotFather, send /start to it (or add it as admin to your channel), then enter your Bot Token and User ID / Channel ID.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f),
                                 )
@@ -179,21 +179,12 @@ fun TelegramScreen(
                             OutlinedTextField(
                                 value = chatId,
                                 onValueChange = { chatId = it },
-                                label = { Text("Target Chat or Channel ID") },
-                                placeholder = { Text("e.g. 123456789 or -1001234567890") },
+                                label = { Text("User ID or Channel ID") },
+                                placeholder = { Text("e.g. 123456789, @channel, or -1001234567890") },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("telegram_chat_id_input"),
-                            )
-
-                            OutlinedTextField(
-                                value = customServerUrl,
-                                onValueChange = { customServerUrl = it },
-                                label = { Text("Custom Bot API Server URL (optional, for 2 GB)") },
-                                placeholder = { Text("https://api.telegram.org") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
                             )
 
                             if (!testStatus.isNullOrBlank()) {

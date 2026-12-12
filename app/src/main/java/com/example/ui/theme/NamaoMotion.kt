@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -22,17 +23,17 @@ import kotlinx.coroutines.delay
 
 object NamaoMotion {
     val SpatialSpring = spring<Float>(
-        dampingRatio = 0.72f,
-        stiffness = 380f,
+        dampingRatio = 0.82f,
+        stiffness = 420f,
     )
 
     val MicroSpring = spring<Float>(
-        dampingRatio = 0.76f,
-        stiffness = 520f,
+        dampingRatio = 0.80f,
+        stiffness = 560f,
     )
 
     val PillSpring = spring<Float>(
-        dampingRatio = 0.74f,
+        dampingRatio = 0.80f,
         stiffness = Spring.StiffnessMediumLow,
     )
 }
@@ -81,10 +82,12 @@ fun StaggeredEntrance(
         content()
         return
     }
-    var visible by remember { mutableStateOf(false) }
+    var visible by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay((index.coerceAtMost(8) * 35L))
-        visible = true
+        if (!visible) {
+            delay((index.coerceAtMost(4) * 20L))
+            visible = true
+        }
     }
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -92,7 +95,7 @@ fun StaggeredEntrance(
         label = "stagger_alpha",
     )
     val offsetY by animateFloatAsState(
-        targetValue = if (visible) 0f else 22f,
+        targetValue = if (visible) 0f else 14f,
         animationSpec = NamaoMotion.SpatialSpring,
         label = "stagger_offset",
     )

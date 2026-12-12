@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.ui.components.DeveloperAvatarArt
+import com.example.ui.components.NamaoBrandBadge
 import com.example.ui.theme.StaggeredEntrance
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -358,10 +359,16 @@ fun InfoScreen(
                             modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "Namao v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                NamaoBrandBadge(modifier = Modifier.size(40.dp))
+                                Text(
+                                    text = "Namao v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
                             Text(
                                 text = "Released under GPL-3.0. Inspired by Kite, Seal, and Mister Download Manager architecture. Built with Jetpack Compose, Material 3 Dynamic Color, Room, DataStore, OkHttp, and Coil.",
                                 style = MaterialTheme.typography.bodySmall,

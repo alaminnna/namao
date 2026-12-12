@@ -51,6 +51,19 @@
             </intent-filter>
         </activity>
 
+        <!-- Benchmark harness (adb am start only; no launcher UI) -->
+        <activity
+            android:name=".BenchmarkActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.Namao" />
+
+        <service
+            android:name=".BenchKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <service
             android:name=".service.DownloadForegroundService"
             android:exported="false"

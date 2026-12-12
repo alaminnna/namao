@@ -4,6 +4,7 @@ import com.example.domain.logic.CookieFormatter
 import com.example.domain.logic.DownloadRouter
 import com.example.domain.logic.UrlExtractor
 import com.example.domain.model.ExtractionErrorKind
+import com.example.domain.model.ExtractionStage
 import com.example.domain.model.FormatOption
 import com.example.domain.model.MediaInfoResult
 import com.example.domain.model.PlaylistEntry
@@ -32,12 +33,15 @@ class MediaExtractionException(
 class MediaExtractorService(
     private val okHttpClient: OkHttpClient,
     private val cookieRepository: CookieRepository,
+    private val ytDlpService: YtDlpExtractorService? = null,
 ) {
 
     suspend fun resolve(
         rawUrl: String,
         forceWithCookies: Boolean = false,
+        onStage: (ExtractionStage) -> Unit = {},
     ): MediaInfoResult = withContext(Dispatchers.IO) {
+        onStage(ExtractionStage.DETECTING_PLATFORM)
         val url = rawUrl.trim()
         if (!UrlExtractor.isValidHttpUrl(url)) {
             throw MediaExtractionException(
@@ -53,11 +57,12 @@ class MediaExtractorService(
             requireAlwaysUseFlag = !forceWithCookies,
         )
 
-        try {
+        val result = try {
             resolveInternal(
                 url = url,
                 cookieSiteLabel = cookieMatch?.first,
                 cookieHeader = cookieMatch?.second,
+                onStage = onStage,
             )
         } catch (authErr: MediaExtractionException) {
             if (authErr.errorKind == ExtractionErrorKind.AUTH_REQUIRED && cookieMatch == null) {
@@ -70,17 +75,21 @@ class MediaExtractorService(
                         url = url,
                         cookieSiteLabel = fallbackCookie.first,
                         cookieHeader = fallbackCookie.second,
-                    )
+                        onStage = onStage,
+                    ).also { onStage(ExtractionStage.PREPARING_OPTIONS) }
                 }
             }
             throw authErr
         }
+        onStage(ExtractionStage.PREPARING_OPTIONS)
+        result
     }
 
     private fun resolveInternal(
         url: String,
         cookieSiteLabel: String?,
         cookieHeader: String?,
+        onStage: (ExtractionStage) -> Unit = {},
     ): MediaInfoResult {
         val domain = UrlExtractor.extractDomain(url)
 
@@ -89,8 +98,22 @@ class MediaExtractorService(
             return resolveHlsMaster(url, domain, cookieSiteLabel, cookieHeader)
         }
 
-        // 2. Probe headers for direct downloadable files (zip, mp4, pdf, apk, mp3, etc.)
-        val probe = probeUrl(url, cookieHeader)
+        // 2. Probe headers only when the URL looks like a direct file extension
+        //    (zip, mp4, pdf, apk, mp3, etc.) so webpage URLs for yt-dlp's 1,000+
+        //    supported extractors don't waste 1-2s on extra Range/HEAD round-trips.
+        val cleanPath = url.substringBefore('?').lowercase()
+        val looksDirectFile = listOf(
+            ".mp4", ".mkv", ".webm", ".mov", ".avi",
+            ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac",
+            ".zip", ".rar", ".7z", ".tar", ".gz", ".pdf", ".apk", ".iso",
+            ".jpg", ".jpeg", ".png", ".webp", ".gif",
+        ).any { cleanPath.endsWith(it) }
+        onStage(ExtractionStage.RESOLVING_LINK)
+        val probe = if (looksDirectFile && !isKnownSocialDomain(domain)) {
+            probeUrl(url, cookieHeader)
+        } else {
+            UrlProbe(url, false, "text/html", -1L, false, null)
+        }
         if (probe.isDirectDownload) {
             val fileName = probe.suggestedName ?: deriveFileNameFromUrl(url, probe.mimeType)
             val ext = fileName.substringAfterLast('.', "").lowercase().ifBlank {
@@ -134,19 +157,173 @@ class MediaExtractorService(
             )
         }
 
-        // 3. Site-specific public-first extractors + collection/profile handling
+        // 3. Site-specific public-first extractors + collection/profile handling.
+        // yt-dlp is tried first for single-video URLs (it owns redirect
+        // resolution, signed-URL freshness, and per-format headers); the
+        // built-in Kotlin extractors remain as fallback and still own
+        // collection/profile flows yt-dlp single-video mode cannot express.
+        //
+        // Share/short links (facebook.com/share/r/..., fb.watch, vm.tiktok.com,
+        // instagram.com/share/...) are canonicalized first: yt-dlp's Facebook
+        // extractor does not understand /share/ URLs, and handing it the raw
+        // share link surfaces as a bare "HTTP 400 - Could not fetch formats".
+        val canonicalUrl = if (isShareOrShortLink(url, domain)) {
+            resolveRedirectUrl(url, cookieHeader) ?: url
+        } else {
+            url
+        }
         return when {
             domain.contains("tiktok.com") ->
-                extractTikTok(url, domain, cookieSiteLabel, cookieHeader)
+                if (isTikTokProfileUrl(canonicalUrl)) {
+                    extractTikTok(canonicalUrl, domain, cookieSiteLabel, cookieHeader)
+                } else {
+                    withFastPrimaryThenYtDlp(canonicalUrl, cookieHeader, onStage) { extractTikTok(canonicalUrl, domain, cookieSiteLabel, cookieHeader) }
+                }
             domain.contains("youtube.com") || domain == "youtu.be" ->
-                extractYouTube(url, domain, cookieSiteLabel, cookieHeader)
+                if (canonicalUrl.contains("list=")) {
+                    extractYouTube(canonicalUrl, domain, cookieSiteLabel, cookieHeader)
+                } else {
+                    val allowMobileFallback = ytDlpService?.isAvailable() != true
+                    withFastPrimaryThenYtDlp(canonicalUrl, cookieHeader, onStage) {
+                        extractYouTube(canonicalUrl, domain, cookieSiteLabel, cookieHeader, allowMobileClients = allowMobileFallback)
+                    }
+                }
             domain.contains("instagram.com") ->
-                extractInstagram(url, domain, cookieSiteLabel, cookieHeader)
+                if (isInstagramProfileUrl(canonicalUrl)) {
+                    extractInstagram(canonicalUrl, domain, cookieSiteLabel, cookieHeader)
+                } else {
+                    withYtDlpFirst(canonicalUrl, cookieHeader, onStage) { extractInstagram(canonicalUrl, domain, cookieSiteLabel, cookieHeader) }
+                }
+            domain.contains("facebook.com") || domain == "fb.watch" ->
+                extractFacebook(canonicalUrl, domain, cookieSiteLabel, cookieHeader, onStage)
             domain.contains("reddit.com") || domain == "redd.it" ->
-                extractReddit(url, domain, cookieSiteLabel, cookieHeader)
+                withFastPrimaryThenYtDlp(canonicalUrl, cookieHeader, onStage) { extractReddit(canonicalUrl, domain, cookieSiteLabel, cookieHeader) }
             else ->
-                extractGenericHtml(url, domain, cookieSiteLabel, cookieHeader)
+                withYtDlpFirst(canonicalUrl, cookieHeader, onStage) { extractGenericHtml(canonicalUrl, domain, cookieSiteLabel, cookieHeader) }
         }
+    }
+
+    /**
+     * Fast-path extraction: runs the direct Kotlin API/OkHttp extractor first
+     * (~300-600ms) and only spawns the heavier yt-dlp Python runtime if the
+     * fast extractor returns no formats or fails.
+     */
+    private fun withFastPrimaryThenYtDlp(
+        url: String,
+        cookieHeader: String?,
+        onStage: (ExtractionStage) -> Unit = {},
+        fastPrimary: () -> MediaInfoResult,
+    ): MediaInfoResult {
+        onStage(ExtractionStage.FINDING_FORMATS)
+        val fastError = try {
+            val fastResult = fastPrimary()
+            if (fastResult.formats.isNotEmpty() || fastResult.entries.isNotEmpty()) {
+                return fastResult
+            }
+            null
+        } catch (ce: java.util.concurrent.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            t
+        }
+
+        val service = ytDlpService
+        if (service != null) {
+            if (!service.isAvailable()) {
+                YtDlpRuntime.awaitReady(8_000L)
+            }
+            if (service.isAvailable()) {
+                onStage(ExtractionStage.EXTRACTING_MEDIA)
+                return service.extractBlocking(url, cookieHeader)
+            }
+        }
+        if (fastError != null) throw fastError
+        throw MediaExtractionException(
+            message = "Could not find downloadable formats for this link.",
+            errorKind = ExtractionErrorKind.NO_FORMATS,
+        )
+    }
+
+    /**
+     * Tries yt-dlp extraction first; any failure silently falls back to the
+     * built-in extractor so a yt-dlp outage never regresses existing support.
+     */
+    private fun withYtDlpFirst(
+        url: String,
+        cookieHeader: String?,
+        onStage: (ExtractionStage) -> Unit = {},
+        fallback: () -> MediaInfoResult,
+    ): MediaInfoResult {
+        val service = ytDlpService
+        var ytDlpFailure: MediaExtractionException? = null
+        if (service != null) {
+            // The embedded runtime warms up asynchronously at app start; an
+            // eager fetch used to race it and silently land on the Kotlin
+            // fallback (whose mobile-client YouTube URLs 403 in the engine).
+            // Wait briefly for readiness instead of falling back instantly.
+            if (!service.isAvailable()) {
+                YtDlpRuntime.awaitReady(15_000L)
+            }
+            if (service.isAvailable()) {
+                onStage(ExtractionStage.EXTRACTING_MEDIA)
+                try {
+                    val viaYtDlp = service.extractBlocking(url, cookieHeader)
+                    if (viaYtDlp.formats.isNotEmpty() || viaYtDlp.entries.isNotEmpty()) {
+                        return viaYtDlp
+                    }
+                    ytDlpFailure = MediaExtractionException(
+                        message = "yt-dlp found no downloadable formats for this link.",
+                        errorKind = ExtractionErrorKind.NO_FORMATS,
+                        rawError = "yt-dlp returned 0 formats",
+                    )
+                } catch (e: MediaExtractionException) {
+                    ytDlpFailure = e
+                }
+            }
+        }
+        onStage(ExtractionStage.FINDING_FORMATS)
+        return try {
+            fallback()
+        } catch (fb: Throwable) {
+            val primary = ytDlpFailure ?: throw fb
+            // Preserve the original extractor error instead of replacing it
+            // with the fallback's generic failure (e.g. Facebook's bare 400).
+            val fbRaw = (fb as? MediaExtractionException)?.rawError ?: fb.message.orEmpty()
+            throw MediaExtractionException(
+                message = primary.message + " (fallback extractor also failed: " + fb.message + ")",
+                errorKind = primary.errorKind,
+                rawError = (primary.rawError + "\n--- fallback ---\n" + fbRaw).take(1200),
+            )
+        }
+    }
+
+    private fun extractFacebook(
+        url: String,
+        domain: String,
+        cookieSiteLabel: String?,
+        cookieHeader: String?,
+        onStage: (ExtractionStage) -> Unit = {},
+    ): MediaInfoResult {
+        // facebook.com/share/... and fb.watch short links only become usable
+        // after redirect resolution; yt-dlp performs it internally. The
+        // fallback resolves the redirect first, then scrapes the canonical
+        // page (previously share links fell through to the generic scraper
+        // unresolved, which surfaced as "HTTP 400 - Could not fetch formats").
+        return withYtDlpFirst(url, cookieHeader, onStage) {
+            val canonicalUrl = resolveRedirectUrl(url, cookieHeader) ?: url
+            extractGenericHtml(canonicalUrl, domain, cookieSiteLabel, cookieHeader)
+        }
+    }
+
+    private fun isTikTokProfileUrl(url: String): Boolean =
+        url.contains("/@", ignoreCase = true) && !url.contains("/video/", ignoreCase = true)
+
+    private fun isInstagramProfileUrl(url: String): Boolean {
+        val path = runCatching { URI(url).path.orEmpty() }.getOrDefault("")
+        val segments = path.split("/").filter { it.isNotBlank() }
+        if (segments.size != 1) return false
+        val reserved = setOf("reel", "reels", "p", "tv", "explore", "accounts", "stories", "direct")
+        return segments[0].lowercase() !in reserved
     }
 
     private fun extractTikTok(
@@ -561,6 +738,7 @@ class MediaExtractorService(
         domain: String,
         cookieSiteLabel: String?,
         cookieHeader: String?,
+        allowMobileClients: Boolean = true,
     ): MediaInfoResult {
         val listId = Regex("""[?&]list=([a-zA-Z0-9_-]+)""").find(url)?.groupValues?.getOrNull(1)
         val videoId = extractYouTubeId(url)
@@ -575,17 +753,14 @@ class MediaExtractorService(
         val formats = mutableListOf<FormatOption>()
         val rawDiagnostics = StringBuilder()
 
-        // 1. Public-first: query ANDROID_VR, TVHTML5 embed, IOS, then ANDROID InnerTube clients
-        // Ordered to avoid SABR / PO-token HTTP 403 blocks while exposing unencrypted direct URLs.
+        // 1. Public-first InnerTube clients, ordered by whether their URLs are
+        //    plain-HTTP downloadable (verified live against googlevideo):
+        //    TVHTML5 embed and WEB return ranged-HTTP URLs mdm-engine can fetch;
+        //    ANDROID_VR/IOS/ANDROID mobile-client URLs are SABR/PO-gated and
+        //    answer 403 to plain range requests (VR immediately, iOS after the
+        //    first ~10 MB chunk), so they are last-resort only.
         if (videoId != null) {
-            val clients = listOf(
-                YouTubeClientProfile(
-                    clientName = "ANDROID_VR",
-                    clientVersion = "1.60.19",
-                    userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                    isMobileClient = true,
-                    androidSdkVersion = 32,
-                ),
+            val desktopClients = listOf(
                 YouTubeClientProfile(
                     clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
                     clientVersion = "2.0",
@@ -594,21 +769,51 @@ class MediaExtractorService(
                     isEmbedded = true,
                 ),
                 YouTubeClientProfile(
-                    clientName = "IOS",
-                    clientVersion = "20.10.4",
-                    userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X)",
-                    isMobileClient = true,
-                ),
-                YouTubeClientProfile(
-                    clientName = "ANDROID",
-                    clientVersion = "20.10.38",
-                    userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
-                    isMobileClient = true,
-                    androidSdkVersion = 34,
+                    clientName = "WEB",
+                    clientVersion = "2.20260115.09.00",
+                    userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36",
+                    isMobileClient = false,
                 ),
             )
-            for (profile in clients) {
-                val playerRoot = fetchYouTubeInnerTube(videoId, profile, cookieHeader, rawDiagnostics)
+            val mobileClients = if (allowMobileClients) {
+                listOf(
+                    YouTubeClientProfile(
+                        clientName = "IOS",
+                        clientVersion = "20.10.4",
+                        userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X)",
+                        isMobileClient = true,
+                    ),
+                    YouTubeClientProfile(
+                        clientName = "ANDROID_VR",
+                        clientVersion = "1.60.19",
+                        userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                        isMobileClient = true,
+                        androidSdkVersion = 32,
+                    ),
+                    YouTubeClientProfile(
+                        clientName = "ANDROID",
+                        clientVersion = "20.10.38",
+                        userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                        isMobileClient = true,
+                        androidSdkVersion = 34,
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+            val clients = desktopClients + mobileClients
+            // Fire TVHTML5 + WEB InnerTube requests in parallel for sub-second resolution
+            val parallelDesktop = desktopClients.map { profile ->
+                profile to java.util.concurrent.CompletableFuture.supplyAsync {
+                    fetchYouTubeInnerTube(videoId, profile, cookieHeader, rawDiagnostics)
+                }
+            }
+            for ((idx, profile) in clients.withIndex()) {
+                val playerRoot = if (idx < parallelDesktop.size) {
+                    runCatching { parallelDesktop[idx].second.get() }.getOrNull()
+                } else {
+                    fetchYouTubeInnerTube(videoId, profile, cookieHeader, rawDiagnostics)
+                }
                 if (playerRoot != null) {
                     val playability = playerRoot.optJSONObject("playabilityStatus")
                     val status = playability?.optString("status", "OK") ?: "OK"
@@ -1371,12 +1576,29 @@ class MediaExtractorService(
         }
     }
 
-    private fun resolveRedirectUrl(url: String): String? {
+    private fun resolveRedirectUrl(url: String, cookieHeader: String? = null): String? {
         return runCatching {
+            val referer = runCatching {
+                val uri = URI(url)
+                "${uri.scheme}://${uri.host}/"
+            }.getOrNull()
+            // Desktop Chrome headers: Facebook answers bare/mobile-UA requests
+            // to /share/ links with HTTP 400 (verified live), while a full
+            // browser header set gets the 302 to the canonical reel/video URL.
             val req = Request.Builder()
                 .url(url)
                 .get()
-                .header("User-Agent", CookieFormatter.CHROME_MOBILE_USER_AGENT)
+                .header("Range", "bytes=0-0")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Sec-Fetch-Dest", "document")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Site", "none")
+                .apply {
+                    if (!cookieHeader.isNullOrBlank()) header("Cookie", cookieHeader)
+                    if (!referer.isNullOrBlank()) header("Referer", referer)
+                }
                 .build()
             okHttpClient.newCall(req).execute().use { resp ->
                 resp.request.url.toString()
@@ -1565,5 +1787,32 @@ class MediaExtractorService(
             .replace("&gt;", ">")
             .replace("\\u0026", "&")
             .trim()
+    }
+
+    companion object {
+        /** Hosts whose URLs are pages, never probe-able files. Pure; unit-tested. */
+        fun isKnownSocialDomain(domain: String): Boolean =
+            domain.contains("tiktok.com") ||
+                domain.contains("youtube.com") || domain == "youtu.be" ||
+                domain.contains("instagram.com") ||
+                domain.contains("facebook.com") || domain == "fb.watch" ||
+                domain.contains("reddit.com") || domain == "redd.it"
+
+        /**
+         * Share/short links that only become usable after redirect resolution:
+         * `facebook.com/share/r/...`, `fb.watch/...`, `vm.tiktok.com/...`,
+         * `vt.tiktok.com/...`, `instagram.com/share/...`. Pure; unit-tested.
+         */
+        fun isShareOrShortLink(url: String, domain: String): Boolean {
+            val lower = url.lowercase()
+            return when {
+                domain.contains("facebook.com") -> "/share/" in lower
+                domain == "fb.watch" -> true
+                domain.contains("tiktok.com") ->
+                    domain.startsWith("vm.") || domain.startsWith("vt.") || "/t/" in lower
+                domain.contains("instagram.com") -> "/share/" in lower
+                else -> false
+            }
+        }
     }
 }

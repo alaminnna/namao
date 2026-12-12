@@ -116,4 +116,59 @@ object UrlExtractor {
         val remM = m % 60L
         return "${h}h ${remM}m"
     }
+
+    private val trackingParams = setOf(
+        "si", "igshid", "fbclid", "_r", "utm_source", "utm_medium",
+        "utm_campaign", "utm_content", "utm_term", "feature", "pp",
+        "is_from_webapp", "sender_device", "share_id", "mibextid", "ref",
+    )
+
+    /**
+     * Canonicalizes a URL for Flash Cache keying:
+     * - Strips tracking query params (`si=`, `igshid=`, `fbclid=`, `_r=`, `utm_*`, etc.)
+     * - Normalizes `youtu.be/<id>` and `m.youtube.com` -> `www.youtube.com/watch?v=<id>`
+     */
+    fun canonicalizeUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val parsed = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return trimmed
+        val host = parsed.host?.lowercase()?.removePrefix("m.") ?: return trimmed
+        val path = parsed.path?.trimEnd('/') ?: ""
+
+        if (host == "youtu.be" && path.length > 1) {
+            val videoId = path.removePrefix("/").substringBefore('/')
+            return "https://www.youtube.com/watch?v=$videoId"
+        }
+
+        val normalizedHost = when (host) {
+            "youtube.com", "music.youtube.com" -> "www.youtube.com"
+            else -> host
+        }
+
+        val filteredQuery = parsed.rawQuery
+            ?.split('&')
+            ?.filter { param ->
+                val key = param.substringBefore('=').lowercase()
+                key.isNotBlank() && key !in trackingParams
+            }
+            ?.sorted()
+            ?.joinToString("&")
+            ?.takeIf { it.isNotBlank() }
+
+        val scheme = parsed.scheme?.lowercase() ?: "https"
+        val cleanPath = parsed.path?.takeIf { it.isNotBlank() } ?: ""
+        return buildString {
+            append(scheme).append("://").append(normalizedHost).append(cleanPath)
+            if (filteredQuery != null) append("?").append(filteredQuery)
+        }
+    }
+
+    fun formatRelativeCacheAge(cachedAtMs: Long): String {
+        val ageSec = ((System.currentTimeMillis() - cachedAtMs) / 1000L).coerceAtLeast(0L)
+        return when {
+            ageSec < 15L -> "Cached just now"
+            ageSec < 60L -> "Cached ${ageSec}s ago"
+            ageSec < 3600L -> "Cached ${ageSec / 60L}m ago"
+            else -> "Cached ${ageSec / 3600L}h ago"
+        }
+    }
 }

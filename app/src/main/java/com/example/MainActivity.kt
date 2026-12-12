@@ -15,13 +15,18 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,10 +35,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,8 +115,6 @@ class MainActivity : ComponentActivity() {
 
             NamaoTheme(
                 themeMode = settings.themeMode,
-                dynamicColor = settings.dynamicColor,
-                seedPalette = settings.seedPalette,
                 amoledBlack = settings.amoledBlack,
             ) {
                 if (!settings.onboardingCompleted) {
@@ -151,6 +168,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NamaoMainShell(viewModel: NamaoViewModel) {
     val navController = rememberNavController()
@@ -166,9 +184,11 @@ private fun NamaoMainShell(viewModel: NamaoViewModel) {
     val urlInput by viewModel.urlInput.collectAsStateWithLifecycle()
     val clipboardCandidate by viewModel.clipboardCandidate.collectAsStateWithLifecycle()
     val extractionState by viewModel.extractionState.collectAsStateWithLifecycle()
+    val activeSession by viewModel.activeSessionDownloads.collectAsStateWithLifecycle()
     val sendToTelegram by viewModel.sendToTelegramToggle.collectAsStateWithLifecycle()
     val availableBytes by viewModel.availableStorageBytes.collectAsStateWithLifecycle()
     val tempCacheBytes by viewModel.tempCacheBytes.collectAsStateWithLifecycle()
+    val extractionCacheStats by viewModel.extractionCacheStats.collectAsStateWithLifecycle()
     val telegramStatus by viewModel.telegramTestStatus.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -255,14 +275,7 @@ private fun NamaoMainShell(viewModel: NamaoViewModel) {
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
-            snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .padding(bottom = if (isTopLevel && !useRail) 88.dp else 12.dp),
-                )
-            },
+            containerColor = MaterialTheme.colorScheme.background,
         ) { innerPadding ->
             Box(
                 modifier = Modifier
@@ -284,19 +297,27 @@ private fun NamaoMainShell(viewModel: NamaoViewModel) {
                         startDestination = NamaoRoutes.HOME,
                         enterTransition = {
                             if (settings.reduceAnimations) fadeIn(tween(0))
-                            else fadeIn(tween(220))
+                            else fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                scaleIn(initialScale = 0.985f, animationSpec = tween(240, easing = FastOutSlowInEasing))
                         },
                         exitTransition = {
                             if (settings.reduceAnimations) fadeOut(tween(0))
-                            else fadeOut(tween(180))
+                            else fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                scaleOut(targetScale = 0.99f, animationSpec = tween(180, easing = FastOutSlowInEasing))
                         },
                         popEnterTransition = {
                             if (settings.reduceAnimations) fadeIn(tween(0))
-                            else slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(240))
+                            else slideIntoContainer(
+                                AnimatedContentTransitionScope.SlideDirection.End,
+                                tween(260, easing = FastOutSlowInEasing),
+                            ) + fadeIn(tween(200))
                         },
                         popExitTransition = {
                             if (settings.reduceAnimations) fadeOut(tween(0))
-                            else slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(240))
+                            else slideOutOfContainer(
+                                AnimatedContentTransitionScope.SlideDirection.End,
+                                tween(260, easing = FastOutSlowInEasing),
+                            ) + fadeOut(tween(200))
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -308,6 +329,7 @@ private fun NamaoMainShell(viewModel: NamaoViewModel) {
                                 clipboardCandidate = clipboardCandidate,
                                 recentLinks = recentLinks,
                                 connectionsPerDownload = settings.connectionsPerDownload,
+                                downloadEngine = settings.downloadEngine,
                                 signedInAccountsCount = signedInCount,
                                 reduceAnimations = settings.reduceAnimations,
                                 onUrlChange = viewModel::updateUrlInput,
@@ -353,9 +375,8 @@ private fun NamaoMainShell(viewModel: NamaoViewModel) {
                                 telegramConfig = telegramConfig,
                                 availableStorageBytes = availableBytes,
                                 tempCacheBytes = tempCacheBytes,
+                                extractionCacheStats = extractionCacheStats,
                                 onSetThemeMode = viewModel::setThemeMode,
-                                onSetDynamicColor = viewModel::setDynamicColor,
-                                onSetSeedPalette = viewModel::setSeedPalette,
                                 onSetAmoledBlack = viewModel::setAmoledBlack,
                                 onSetReduceAnimations = viewModel::setReduceAnimations,
                                 onSetDownloadFolder = viewModel::setDownloadFolder,
@@ -367,9 +388,12 @@ private fun NamaoMainShell(viewModel: NamaoViewModel) {
                                 onSetResumeOnBoot = viewModel::setResumeOnBoot,
                                 onSetClipboardAutoDetect = viewModel::setClipboardAutoDetect,
                                 onSetAutoFetchOnDetect = viewModel::setAutoFetchOnDetect,
+                                onSetDownloadEngine = viewModel::setDownloadEngine,
+                                onUpdateYtDlp = viewModel::updateYtDlpNow,
                                 onOpenAccounts = { navController.navigate(NamaoRoutes.ACCOUNTS) },
                                 onOpenTelegram = { navController.navigate(NamaoRoutes.TELEGRAM) },
                                 onClearTempCache = viewModel::clearTempCache,
+                                onClearExtractionCache = viewModel::clearExtractionCache,
                                 onReplayOnboarding = viewModel::resetOnboarding,
                                 onScrollDirectionChanged = { down -> tabBarVisible = !down },
                             )
@@ -446,7 +470,15 @@ private fun NamaoMainShell(viewModel: NamaoViewModel) {
                     )
                 }
 
-                // Formats ModalBottomSheet
+                // Top floating snackbar (never collides with bottom pill bar or modal)
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 48.dp, start = 16.dp, end = 16.dp),
+                )
+
+                // Expandable Formats Sheet
                 FormatsBottomSheet(
                     state = extractionState,
                     connectionsCount = settings.connectionsPerDownload,
@@ -454,14 +486,105 @@ private fun NamaoMainShell(viewModel: NamaoViewModel) {
                     sendToTelegram = sendToTelegram,
                     reduceAnimations = settings.reduceAnimations,
                     onToggleSendToTelegram = viewModel::setSendToTelegramToggle,
-                    onSelectFormat = viewModel::startDownload,
+                    onSelectFormat = { info, format, customName, connOverride, keepOpen ->
+                        viewModel.startDownload(
+                            mediaInfo = info,
+                            format = format,
+                            customFileName = customName,
+                            connectionsOverride = connOverride,
+                            keepSheetOpen = keepOpen,
+                        )
+                    },
                     onOpenPlaylistEntry = viewModel::openPlaylistEntry,
                     onDownloadAllEntries = viewModel::downloadAllPlaylistEntries,
-                    onRetry = { url -> viewModel.fetchFormats(url, forceWithCookies = false) },
-                    onRetryWithCookies = { url -> viewModel.fetchFormats(url, forceWithCookies = true) },
+                    onForceRefresh = { url -> viewModel.fetchFormats(url, forceWithCookies = false, forceRefresh = true) },
+                    onRetry = { url -> viewModel.fetchFormats(url, forceWithCookies = false, forceRefresh = true) },
+                    onRetryWithCookies = { url -> viewModel.fetchFormats(url, forceWithCookies = true, forceRefresh = true) },
                     onOpenCookies = { navController.navigate(NamaoRoutes.ACCOUNTS) },
                     onDismiss = viewModel::dismissFormatsSheet,
                 )
+
+                // Startup session sheet: shown once per process when downloads
+                // were recovered at launch (active/recoverable session).
+                // Dismissal is remembered for the process; no session -> no sheet.
+                if (activeSession.isNotEmpty()) {
+                    val sessionSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    ModalBottomSheet(
+                        onDismissRequest = viewModel::dismissActiveSessionSheet,
+                        sheetState = sessionSheetState,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 8.dp)
+                                .navigationBarsPadding(),
+                        ) {
+                            Text(
+                                text = "Active downloads restored",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                text = "${activeSession.size} download(s) recovered and resumed automatically.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.size(14.dp))
+                            activeSession.forEach { recovered ->
+                                val live = downloads.firstOrNull { it.id == recovered.id } ?: recovered
+                                val stateLabel = com.example.domain.model.DownloadState.fromKey(live.state).label
+                                val isRunning = com.example.domain.model.DownloadState.fromKey(live.state).isRunning
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = live.title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "$stateLabel • ${(live.progress * 100).toInt()}% • ${live.formatLabel}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (isRunning) viewModel.pauseDownload(live.id)
+                                            else viewModel.resumeDownload(live.id)
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (isRunning) "Pause" else "Resume",
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.size(8.dp))
+                            }
+                            Spacer(Modifier.size(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        viewModel.dismissActiveSessionSheet()
+                                        navigateTopLevel(NamaoTab.DOWNLOADS)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("View downloads")
+                                }
+                                TextButton(onClick = viewModel::dismissActiveSessionSheet) {
+                                    Text("Dismiss")
+                                }
+                            }
+                            Spacer(Modifier.size(12.dp))
+                        }
+                    }
+                }
             }
         }
     }

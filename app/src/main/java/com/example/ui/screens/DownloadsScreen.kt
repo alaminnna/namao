@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.DownloadForOffline
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -73,15 +75,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.db.DownloadEntity
 import com.example.domain.logic.UrlExtractor
 import com.example.domain.model.DownloadState
@@ -339,6 +344,28 @@ fun DownloadsScreen(
 
             if (filtered.isEmpty()) {
                 item(key = "empty_downloads") {
+                    val (emptyIcon, emptyTitle, emptySubtitle) = when (section) {
+                        DownloadsSection.ACTIVE -> Triple(
+                            Icons.Outlined.DownloadForOffline,
+                            "Nothing downloading right now",
+                            "Copy or paste any link on Home and tap a format to start downloading immediately.",
+                        )
+                        DownloadsSection.COMPLETED -> Triple(
+                            Icons.Rounded.CheckCircle,
+                            "No completed downloads yet",
+                            "Finished videos, audio tracks, and files will appear here with quick Open and Share actions.",
+                        )
+                        DownloadsSection.FAILED -> Triple(
+                            Icons.Rounded.CheckCircle,
+                            "No failed downloads",
+                            "All caught up! Any interrupted or expired downloads can be retried or re-fetched here.",
+                        )
+                        DownloadsSection.ALL -> Triple(
+                            Icons.Outlined.DownloadForOffline,
+                            "No downloads yet",
+                            "Copy or paste any link on Home to start your first download.",
+                        )
+                    }
                     Surface(
                         shape = RoundedCornerShape(28.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -352,17 +379,17 @@ fun DownloadsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.DownloadForOffline,
+                                imageVector = emptyIcon,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(48.dp),
+                                modifier = Modifier.size(44.dp),
                             )
                             Text(
-                                text = "Nothing in ${section.label.lowercase()}",
+                                text = emptyTitle,
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                text = "Copy or paste any link on Home and tap a format to start downloading immediately.",
+                                text = emptySubtitle,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -370,7 +397,49 @@ fun DownloadsScreen(
                     }
                 }
             } else {
-                itemsIndexed(filtered, key = { _, item -> item.id }) { index, item ->
+                val runningItems = filtered.filter { DownloadState.fromKey(it.state).isRunning }
+                if (runningItems.isNotEmpty() && section == DownloadsSection.ACTIVE) {
+                    item(key = "live_speed_banner") {
+                        val totalSpeed = runningItems.sumOf { it.speedBps }
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "${runningItems.size} downloading",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                                Text(
+                                    text = if (totalSpeed > 0L) UrlExtractor.formatSpeed(totalSpeed) else "Connecting…",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(filtered, key = { _, item -> "${section.name}_${item.id}" }) { index, item ->
                     val dismissState = rememberSwipeToDismissBoxState(
                         confirmValueChange = { value ->
                             if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -388,22 +457,24 @@ fun DownloadsScreen(
                             state = dismissState,
                             enableDismissFromStartToEnd = false,
                             backgroundContent = {
-                                Surface(
-                                    shape = RoundedCornerShape(24.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(end = 22.dp),
-                                        contentAlignment = Alignment.CenterEnd,
+                                if (dismissState.dismissDirection != SwipeToDismissBoxValue.Settled) {
+                                    Surface(
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        modifier = Modifier.fillMaxSize(),
                                     ) {
-                                        Icon(
-                                            Icons.Rounded.Delete,
-                                            contentDescription = "Remove",
-                                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(end = 22.dp),
+                                            contentAlignment = Alignment.CenterEnd,
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = "Remove",
+                                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            )
+                                        }
                                     }
                                 }
                             },
@@ -474,15 +545,24 @@ private fun DownloadItemCard(
     val tgState = TelegramUploadState.fromKey(item.telegramState)
     var menuExpanded by remember { mutableStateOf(false) }
 
+    val isFailedOrCancelled = state == DownloadState.FAILED || state == DownloadState.CANCELLED
+    val failedCardColor = MaterialTheme.colorScheme.errorContainer
+        .copy(alpha = 0.22f)
+        .compositeOver(MaterialTheme.colorScheme.surface)
+
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = if (isSelected) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+        color = when {
+            isSelected -> MaterialTheme.colorScheme.secondaryContainer
+            isFailedOrCancelled -> failedCardColor
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
         },
         tonalElevation = if (isSelected) 3.dp else 1.dp,
-        border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+        border = when {
+            isSelected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            isFailedOrCancelled -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.22f))
+            else -> null
+        },
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
@@ -498,19 +578,29 @@ private fun DownloadItemCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (!item.thumbnailUrl.isNullOrBlank()) {
+                    // Decode at display size (54dp @ ~3x ≈ 162px) instead of
+                    // full-resolution: less memory, cheaper first paint while
+                    // scrolling long histories.
+                    val context = LocalContext.current
+                    val thumbRequest = remember(item.thumbnailUrl) {
+                        ImageRequest.Builder(context)
+                            .data(item.thumbnailUrl)
+                            .size(192)
+                            .build()
+                    }
                     AsyncImage(
-                        model = item.thumbnailUrl,
+                        model = thumbRequest,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(14.dp)),
+                            .size(60.dp)
+                            .clip(RoundedCornerShape(16.dp)),
                     )
                 } else {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(54.dp),
+                        modifier = Modifier.size(60.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
@@ -525,29 +615,32 @@ private fun DownloadItemCard(
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
                         text = item.title,
                         style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = if (state == DownloadState.COMPLETED) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
 
                     val statusDetail = when (state) {
                         DownloadState.DOWNLOADING -> buildString {
+                            val pct = (item.progress * 100f).toInt().coerceIn(0, 100)
+                            if (item.bytesTotal > 0L) append("$pct% • ")
                             append(UrlExtractor.formatBytes(item.bytesDone))
                             if (item.bytesTotal > 0L) append(" / ${UrlExtractor.formatBytes(item.bytesTotal)}")
-                            if (item.speedBps > 0L) append(" • ${UrlExtractor.formatSpeed(item.speedBps)}")
-                            item.etaSec?.let { if (it > 0) append(" • ${UrlExtractor.formatEta(it)}") }
+                            item.etaSec?.let { if (it > 0) append(" • ${UrlExtractor.formatEta(it)} left") }
                         }
                         DownloadState.COMPLETED -> buildString {
                             append(item.formatLabel.ifBlank { item.ext.uppercase() })
                             val sz = item.bytesTotal.takeIf { it > 0L } ?: item.bytesDone
                             if (sz > 0L) append(" • ${UrlExtractor.formatBytes(sz)}")
-                            append(" • Saved")
+                            append(" • ${item.ext.uppercase()}")
                         }
-                        DownloadState.FAILED -> item.errorMessage ?: "Failed"
+                        DownloadState.FAILED -> item.errorMessage ?: "Download failed"
+                        DownloadState.CANCELLED -> "Download cancelled"
                         else -> "${state.label} • ${item.formatLabel}"
                     }
 
@@ -562,6 +655,43 @@ private fun DownloadItemCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (state == DownloadState.DOWNLOADING) {
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Text(
+                                    text = if (item.speedBps > 0L) {
+                                        "⚡ ${UrlExtractor.formatSpeed(item.speedBps)}"
+                                    } else {
+                                        "Connecting…"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                            if (engineType != EngineType.YTDLP) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Text(
+                                        text = "${item.connections} conn",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Primary action button
@@ -706,9 +836,111 @@ private fun DownloadItemCard(
                 }
                 val engineBadgeLabel = when {
                     state == DownloadState.MERGING -> "Mux + Save"
+                    engineType == EngineType.YTDLP -> "yt-dlp"
                     engineType == EngineType.HLS_PLAYLIST -> "HLS Stream"
-                    engineType == EngineType.SINGLE_STREAM -> "Single Stream"
-                    else -> "MDM Engine · ${item.connections} conn"
+                    engineType == EngineType.SINGLE_STREAM -> "Stream"
+                    else -> "MDM · ${item.connections}x"
+                }
+
+                if (state == DownloadState.FAILED || state == DownloadState.CANCELLED) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = if (state == DownloadState.FAILED) "Failed" else "Cancelled",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .combinedClickable(onClick = onRedownload),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Re-fetch",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Re-fetch",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .combinedClickable(onClick = { onDelete(false) }),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = "Remove",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Remove",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else if (state == DownloadState.COMPLETED) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Saved",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
                 }
 
                 Surface(
@@ -733,30 +965,6 @@ private fun DownloadItemCard(
                     }
                 }
 
-                if (state == DownloadState.COMPLETED) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Downloads",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
-                }
                 if (tgState == TelegramUploadState.UPLOADED) {
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -777,6 +985,35 @@ private fun DownloadItemCard(
                                 text = "Telegram",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                    }
+                }
+
+                if (state == DownloadState.COMPLETED) {
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .combinedClickable(onClick = onShare),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Share,
+                                contentDescription = "Share",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Share",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }

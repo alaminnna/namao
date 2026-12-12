@@ -126,3 +126,27 @@ interface RecentLinkDao {
     @Query("DELETE FROM recent_links")
     suspend fun clearAll()
 }
+
+@Dao
+interface ExtractionCacheDao {
+    @Query("SELECT * FROM extraction_cache WHERE canonicalUrl = :canonicalUrl LIMIT 1")
+    suspend fun getByCanonicalUrl(canonicalUrl: String): ExtractionCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: ExtractionCacheEntity)
+
+    @Query("DELETE FROM extraction_cache WHERE canonicalUrl = :canonicalUrl")
+    suspend fun deleteByCanonicalUrl(canonicalUrl: String)
+
+    @Query("DELETE FROM extraction_cache WHERE expiresAtMs < :nowMs")
+    suspend fun pruneExpired(nowMs: Long = System.currentTimeMillis())
+
+    @Query("SELECT COUNT(*) FROM extraction_cache")
+    suspend fun count(): Int
+
+    @Query("SELECT COALESCE(SUM(LENGTH(payloadJson)), 0) FROM extraction_cache")
+    suspend fun totalPayloadBytes(): Long
+
+    @Query("DELETE FROM extraction_cache")
+    suspend fun clearAll()
+}

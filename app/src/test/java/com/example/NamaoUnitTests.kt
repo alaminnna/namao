@@ -11,6 +11,8 @@ import com.example.domain.model.FormatOption
 import com.example.domain.model.MediaInfoResult
 import com.example.domain.model.PlaylistEntry
 import com.example.service.MediaExtractionException
+import com.example.service.MediaExtractorService
+import com.example.service.YtDlpExtractorService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,6 +21,73 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NamaoUnitTests {
+
+    @Test
+    fun `ytDlpErrorClassification distinguishes http and auth kinds`() {
+        assertEquals(
+            ExtractionErrorKind.HTTP_403,
+            YtDlpExtractorService.classifyYtDlpError("ERROR: unable to download video data: HTTP Error 403: Forbidden"),
+        )
+        assertEquals(
+            ExtractionErrorKind.HTTP_429,
+            YtDlpExtractorService.classifyYtDlpError("HTTP Error 429: Too Many Requests"),
+        )
+        assertEquals(
+            ExtractionErrorKind.HTTP_400,
+            YtDlpExtractorService.classifyYtDlpError("HTTP Error 400: Bad Request"),
+        )
+        assertEquals(
+            ExtractionErrorKind.AUTH_REQUIRED,
+            YtDlpExtractorService.classifyYtDlpError("ERROR: Private video. Sign in if you've been granted access"),
+        )
+        assertEquals(
+            ExtractionErrorKind.NETWORK,
+            YtDlpExtractorService.classifyYtDlpError("ERROR: unable to download webpage: timed out"),
+        )
+        assertEquals(
+            ExtractionErrorKind.EXTRACTOR_OR_NETWORK,
+            YtDlpExtractorService.classifyYtDlpError("something unexpected broke"),
+        )
+    }
+
+    @Test
+    fun `share and short links are detected for canonicalization`() {
+        assertTrue(
+            MediaExtractorService.isShareOrShortLink(
+                "https://www.facebook.com/share/r/AbC123/",
+                "facebook.com",
+            ),
+        )
+        assertTrue(MediaExtractorService.isShareOrShortLink("https://fb.watch/xYz/", "fb.watch"))
+        assertTrue(MediaExtractorService.isShareOrShortLink("https://vm.tiktok.com/ZMabc/", "vm.tiktok.com"))
+        assertTrue(
+            MediaExtractorService.isShareOrShortLink(
+                "https://www.instagram.com/share/reel/AbC/",
+                "instagram.com",
+            ),
+        )
+        assertFalse(
+            MediaExtractorService.isShareOrShortLink(
+                "https://www.facebook.com/watch/?v=1234567890",
+                "facebook.com",
+            ),
+        )
+        assertFalse(
+            MediaExtractorService.isShareOrShortLink(
+                "https://www.tiktok.com/@user/video/123456",
+                "tiktok.com",
+            ),
+        )
+    }
+
+    @Test
+    fun `known social domains skip the direct-file probe`() {
+        assertTrue(MediaExtractorService.isKnownSocialDomain("facebook.com"))
+        assertTrue(MediaExtractorService.isKnownSocialDomain("youtube.com"))
+        assertTrue(MediaExtractorService.isKnownSocialDomain("tiktok.com"))
+        assertFalse(MediaExtractorService.isKnownSocialDomain("example.com"))
+        assertFalse(MediaExtractorService.isKnownSocialDomain("cdn.example.net"))
+    }
 
     @Test
     fun `extractFirstUrl pulls clean url from noisy clipboard text`() {
@@ -224,8 +293,20 @@ class NamaoUnitTests {
     fun `scaleConnectionsForSize throttles tiny files and unleashes multi-connection on large files`() {
         assertEquals(1, DownloadRouter.scaleConnectionsForSize(16, 400_000L))
         assertEquals(2, DownloadRouter.scaleConnectionsForSize(16, 1_500_000L))
-        assertEquals(4, DownloadRouter.scaleConnectionsForSize(16, 8_000_000L))
+        assertEquals(6, DownloadRouter.scaleConnectionsForSize(16, 8_000_000L))
         assertEquals(16, DownloadRouter.scaleConnectionsForSize(16, 50_000_000L))
+    }
+
+    @Test
+    fun `canonicalizeUrl strips tracking parameters and normalizes youtu_be`() {
+        assertEquals(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            UrlExtractor.canonicalizeUrl("https://youtu.be/dQw4w9WgXcQ?si=abc123&feature=share"),
+        )
+        assertEquals(
+            "https://www.tiktok.com/@user/video/123456",
+            UrlExtractor.canonicalizeUrl("https://www.tiktok.com/@user/video/123456?_r=1&is_from_webapp=1"),
+        )
     }
 
     private fun sampleFormat(

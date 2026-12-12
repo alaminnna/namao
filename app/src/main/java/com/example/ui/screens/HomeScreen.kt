@@ -77,8 +77,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.db.RecentLinkEntity
+import com.example.domain.model.DownloadEngineMode
 import com.example.ui.components.NamaoBrandBadge
 import com.example.ui.theme.StaggeredEntrance
 import com.example.ui.theme.bounceClick
@@ -97,6 +99,7 @@ fun HomeScreen(
     clipboardCandidate: ClipboardCandidate?,
     recentLinks: List<RecentLinkEntity>,
     connectionsPerDownload: Int,
+    downloadEngine: DownloadEngineMode,
     signedInAccountsCount: Int,
     reduceAnimations: Boolean,
     onUrlChange: (String) -> Unit,
@@ -198,7 +201,11 @@ fun HomeScreen(
                                         )
                                         Spacer(Modifier.width(4.dp))
                                         Text(
-                                            text = "MDM • $connectionsPerDownload conn",
+                                            text = if (downloadEngine == DownloadEngineMode.YTDLP) {
+                                                "yt-dlp"
+                                            } else {
+                                                "MDM • $connectionsPerDownload conn"
+                                            },
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         )
@@ -228,7 +235,7 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Inspect public videos, profiles, playlists, or direct files cleanly—no login required for public links.",
+                            text = "Download videos, audio, playlists, or direct files cleanly.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -339,7 +346,16 @@ fun HomeScreen(
                                 value = urlInput,
                                 onValueChange = onUrlChange,
                                 placeholder = {
-                                    Text("https://tiktok.com/@user or video / file URL")
+                                    // Single horizontal line: never wrap onto a
+                                    // second line; ellipsize only as a last resort
+                                    // on very narrow screens.
+                                    Text(
+                                        text = "https://tiktok.com/@user or video / file URL",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 13.sp,
+                                    )
                                 },
                                 singleLine = true,
                                 shape = RoundedCornerShape(20.dp),
@@ -433,44 +449,12 @@ fun HomeScreen(
             }
 
             item(key = "supported_chips") {
-                StaggeredEntrance(index = 2, reduceAnimations = reduceAnimations) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Supported sources & streams",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            supportedPlatforms.forEach { item ->
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = item.icon,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Text(
-                                            text = item.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                Text(
+                    text = "Supports YouTube, Facebook, Instagram, TikTok, Reddit & 1,000+ sites",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
 
             if (recentLinks.isNotEmpty()) {

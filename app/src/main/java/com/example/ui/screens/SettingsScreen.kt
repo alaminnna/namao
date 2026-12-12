@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.CleaningServices
@@ -37,13 +39,16 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -64,12 +69,18 @@ import androidx.compose.ui.unit.dp
 import com.example.data.prefs.NamaoSettings
 import com.example.data.prefs.TelegramConfig
 import com.example.domain.logic.UrlExtractor
-import com.example.ui.components.ExpressiveSegmentedControl
+import com.example.domain.model.DownloadEngineMode
+import com.example.service.ExtractionCacheStats
 import com.example.ui.components.ExpressiveStepSlider
-import com.example.ui.theme.SeedPalette
-import com.example.ui.theme.StaggeredEntrance
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+private enum class SettingsSection(val label: String) {
+    GENERAL("General"),
+    ENGINE("Engine"),
+    CLOUD("Cloud"),
+    STORAGE("Storage"),
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -79,9 +90,8 @@ fun SettingsScreen(
     telegramConfig: TelegramConfig,
     availableStorageBytes: Long,
     tempCacheBytes: Long,
+    extractionCacheStats: ExtractionCacheStats,
     onSetThemeMode: (ThemeMode) -> Unit,
-    onSetDynamicColor: (Boolean) -> Unit,
-    onSetSeedPalette: (SeedPalette) -> Unit,
     onSetAmoledBlack: (Boolean) -> Unit,
     onSetReduceAnimations: (Boolean) -> Unit,
     onSetDownloadFolder: (String) -> Unit,
@@ -93,16 +103,24 @@ fun SettingsScreen(
     onSetResumeOnBoot: (Boolean) -> Unit,
     onSetClipboardAutoDetect: (Boolean) -> Unit,
     onSetAutoFetchOnDetect: (Boolean) -> Unit,
+    onSetDownloadEngine: (DownloadEngineMode) -> Unit,
+    onUpdateYtDlp: () -> Unit,
     onOpenAccounts: () -> Unit,
     onOpenTelegram: () -> Unit,
     onClearTempCache: () -> Unit,
+    onClearExtractionCache: () -> Unit,
     onReplayOnboarding: () -> Unit,
     onScrollDirectionChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     var showFolderDialog by remember { mutableStateOf(false) }
+    var activeSection by remember { mutableStateOf<SettingsSection?>(null) }
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    BackHandler(enabled = activeSection != null) {
+        activeSection = null
+    }
 
     LaunchedEffect(listState) {
         var prevIdx = 0
@@ -136,15 +154,76 @@ fun SettingsScreen(
                 .statusBarsPadding(),
         ) {
             item(key = "header") {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.displaySmall,
-                )
+                if (activeSection == null) {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.displaySmall,
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IconButton(onClick = { activeSection = null }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Settings")
+                        }
+                        Text(
+                            text = activeSection!!.label,
+                            style = MaterialTheme.typography.headlineMedium,
+                        )
+                    }
+                }
             }
 
-            // Integrations: Accounts & Cookies + Telegram
-            item(key = "integrations") {
-                StaggeredEntrance(index = 0, reduceAnimations = settings.reduceAnimations) {
+            if (activeSection == null) {
+                item(key = "settings_categories") {
+                    SettingsGroupCard(title = "Preferences") {
+                        SettingsNavRow(
+                            icon = Icons.Outlined.Palette,
+                            title = "General",
+                            subtitle = "Theme (${settings.themeMode.label}), animations & clipboard",
+                            onClick = { activeSection = SettingsSection.GENERAL },
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        SettingsNavRow(
+                            icon = Icons.Rounded.Bolt,
+                            title = "Download Engine",
+                            subtitle = "${settings.downloadEngine.label} • ${settings.connectionsPerDownload} connections",
+                            onClick = { activeSection = SettingsSection.ENGINE },
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        SettingsNavRow(
+                            icon = Icons.AutoMirrored.Rounded.Send,
+                            title = "Accounts & Cloud",
+                            subtitle = if (telegramConfig.isConfigured) {
+                                "Telegram connected • $signedInAccountsCount cookie site(s)"
+                            } else {
+                                "$signedInAccountsCount cookie site(s) • Telegram backup"
+                            },
+                            onClick = { activeSection = SettingsSection.CLOUD },
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        SettingsNavRow(
+                            icon = Icons.Outlined.Storage,
+                            title = "Storage & Help",
+                            subtitle = "${UrlExtractor.formatBytes(availableStorageBytes)} free • Cache ${UrlExtractor.formatBytes(tempCacheBytes)}",
+                            onClick = { activeSection = SettingsSection.STORAGE },
+                        )
+                    }
+                }
+            }
+
+            if (activeSection == SettingsSection.CLOUD) {
+                item(key = "integrations") {
                     SettingsGroupCard(title = "Accounts & Cloud") {
                         SettingsNavRow(
                             icon = Icons.Outlined.Cookie,
@@ -176,70 +255,42 @@ fun SettingsScreen(
                 }
             }
 
-            // Appearance
-            item(key = "appearance") {
-                StaggeredEntrance(index = 1, reduceAnimations = settings.reduceAnimations) {
-                    SettingsGroupCard(title = "Appearance") {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(10.dp))
-                                Text("Theme mode", style = MaterialTheme.typography.titleSmall)
+            if (activeSection == SettingsSection.GENERAL) {
+                item(key = "theme_mode") {
+                    SettingsGroupCard(title = "Theme Mode") {
+                        ThemeMode.entries.forEachIndexed { idx, mode ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
                             }
-                            ExpressiveSegmentedControl(
-                                options = ThemeMode.entries.map { it to it.label },
-                                selected = settings.themeMode,
-                                reduceAnimations = settings.reduceAnimations,
-                                onSelect = onSetThemeMode,
+                            SettingsRadioRow(
+                                title = mode.label,
+                                subtitle = when (mode) {
+                                    ThemeMode.SYSTEM -> "Follow device dark/light setting"
+                                    ThemeMode.LIGHT -> "Always use light theme"
+                                    ThemeMode.DARK -> "Always use dark theme"
+                                },
+                                selected = settings.themeMode == mode,
+                                onClick = { onSetThemeMode(mode) },
                             )
                         }
+                    }
+                }
 
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            SettingsSwitchRow(
-                                title = "Material You dynamic color",
-                                subtitle = "Match colors from your Pixel / phone wallpaper",
-                                checked = settings.dynamicColor,
-                                onCheckedChange = onSetDynamicColor,
-                            )
-                        }
-
-                        if (!settings.dynamicColor || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text("Accent color palette", style = MaterialTheme.typography.titleSmall)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    SeedPalette.entries.forEach { palette ->
-                                        val selected = settings.seedPalette == palette
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = palette.previewColor,
-                                            border = if (selected) {
-                                                BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface)
-                                            } else {
-                                                null
-                                            },
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onSetSeedPalette(palette) },
-                                        ) {}
-                                    }
-                                }
-                            }
-                        }
-
+                item(key = "appearance") {
+                    SettingsGroupCard(title = "Display & Motion") {
                         SettingsSwitchRow(
                             title = "Pure black (AMOLED) dark",
                             subtitle = "True #000000 backgrounds in dark theme",
                             checked = settings.amoledBlack,
                             onCheckedChange = onSetAmoledBlack,
                         )
-
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
                         SettingsSwitchRow(
                             title = "Reduce animations",
                             subtitle = "Minimal transitions and static progress bars",
@@ -248,12 +299,62 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                item(key = "clipboard") {
+                    SettingsGroupCard(title = "Clipboard") {
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.ContentPaste,
+                            title = "Detect copied links on open",
+                            subtitle = "Checks clipboard locally on focus — never uploaded",
+                            checked = settings.clipboardAutoDetect,
+                            onCheckedChange = onSetClipboardAutoDetect,
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        SettingsSwitchRow(
+                            title = "Auto-fetch on detect",
+                            subtitle = "Automatically inspect detected clipboard URLs",
+                            checked = settings.autoFetchOnDetect,
+                            onCheckedChange = onSetAutoFetchOnDetect,
+                        )
+                    }
+                }
             }
 
-            // Downloads engine
-            item(key = "downloads_engine") {
-                StaggeredEntrance(index = 2, reduceAnimations = settings.reduceAnimations) {
-                    SettingsGroupCard(title = "Download Engine") {
+            if (activeSection == SettingsSection.ENGINE) {
+                item(key = "engine_choice") {
+                    SettingsGroupCard(title = "Preferred Engine") {
+                        DownloadEngineMode.entries.forEachIndexed { idx, mode ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                            SettingsRadioRow(
+                                title = mode.label,
+                                subtitle = mode.description,
+                                selected = settings.downloadEngine == mode,
+                                onClick = { onSetDownloadEngine(mode) },
+                            )
+                        }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        SettingsNavRow(
+                            icon = Icons.Rounded.Bolt,
+                            title = "Update yt-dlp extractor",
+                            subtitle = "Fetch the latest site extractors now",
+                            onClick = onUpdateYtDlp,
+                        )
+                    }
+                }
+
+                item(key = "downloads_engine") {
+                    SettingsGroupCard(title = "Transfer & Queue") {
                         SettingsNavRow(
                             icon = Icons.Outlined.Folder,
                             title = "Download folder",
@@ -311,33 +412,10 @@ fun SettingsScreen(
                             )
                         }
 
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Speed limit", style = MaterialTheme.typography.titleSmall)
-                            }
-                            val limits = listOf(
-                                0 to "Unlimited",
-                                512 to "512 KB/s",
-                                2048 to "2 MB/s",
-                                5120 to "5 MB/s",
-                                10240 to "10 MB/s",
-                            )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                limits.forEach { (kbps, label) ->
-                                    FilterChip(
-                                        selected = settings.speedLimitKbps == kbps,
-                                        onClick = { onSetSpeedLimitKbps(kbps) },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
-                        }
-
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
                         SettingsSwitchRow(
                             icon = Icons.Outlined.Wifi,
                             title = "Wi-Fi only",
@@ -359,32 +437,36 @@ fun SettingsScreen(
                         )
                     }
                 }
-            }
 
-            // Clipboard
-            item(key = "clipboard") {
-                StaggeredEntrance(index = 3, reduceAnimations = settings.reduceAnimations) {
-                    SettingsGroupCard(title = "Clipboard") {
-                        SettingsSwitchRow(
-                            icon = Icons.Outlined.ContentPaste,
-                            title = "Detect copied links on open",
-                            subtitle = "Checks clipboard locally on focus — never uploaded",
-                            checked = settings.clipboardAutoDetect,
-                            onCheckedChange = onSetClipboardAutoDetect,
+                item(key = "speed_limit") {
+                    SettingsGroupCard(title = "Speed Limit") {
+                        val limits = listOf(
+                            0 to "Unlimited",
+                            512 to "512 KB/s",
+                            2048 to "2 MB/s",
+                            5120 to "5 MB/s",
+                            10240 to "10 MB/s",
                         )
-                        SettingsSwitchRow(
-                            title = "Auto-fetch on detect",
-                            subtitle = "Automatically inspect detected clipboard URLs",
-                            checked = settings.autoFetchOnDetect,
-                            onCheckedChange = onSetAutoFetchOnDetect,
-                        )
+                        limits.forEachIndexed { idx, (kbps, label) ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                            SettingsRadioRow(
+                                title = label,
+                                subtitle = if (kbps == 0) "Download at full available bandwidth" else "Cap transfer speed at $label",
+                                selected = settings.speedLimitKbps == kbps,
+                                onClick = { onSetSpeedLimitKbps(kbps) },
+                            )
+                        }
                     }
                 }
             }
 
-            // Storage & Walkthrough
-            item(key = "storage") {
-                StaggeredEntrance(index = 4, reduceAnimations = settings.reduceAnimations) {
+            if (activeSection == SettingsSection.STORAGE) {
+                item(key = "storage") {
                     SettingsGroupCard(title = "Storage & Help") {
                         Row(
                             modifier = Modifier
@@ -412,6 +494,32 @@ fun SettingsScreen(
                                 Icon(Icons.Outlined.CleaningServices, contentDescription = null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Clean")
+                            }
+                        }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Extraction link cache", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "${extractionCacheStats.entryCount} cached link(s) • ${UrlExtractor.formatBytes(extractionCacheStats.approxBytes)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onClearExtractionCache,
+                                modifier = Modifier.testTag("clear_link_cache_button"),
+                            ) {
+                                Text("Clear")
                             }
                         }
                         HorizontalDivider(
@@ -503,7 +611,20 @@ private fun SettingsNavRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(
@@ -517,6 +638,48 @@ private fun SettingsNavRow(
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun SettingsRadioRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
@@ -537,7 +700,20 @@ private fun SettingsSwitchRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)

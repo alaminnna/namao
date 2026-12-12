@@ -1,15 +1,16 @@
 package com.example.ui.theme
 
 import android.app.Activity
-import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
@@ -23,11 +24,11 @@ enum class ThemeMode(val key: String, val label: String) {
     }
 }
 
+val LocalIsDarkTheme = staticCompositionLocalOf { false }
+
 @Composable
 fun NamaoTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
-    dynamicColor: Boolean = true,
-    seedPalette: SeedPalette = SeedPalette.TEAL,
     amoledBlack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
@@ -38,28 +39,40 @@ fun NamaoTheme(
         ThemeMode.DARK -> true
     }
 
-    val context = LocalContext.current
-    val baseScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> darkSchemeForSeed(seedPalette)
-        else -> lightSchemeForSeed(seedPalette)
-    }
+    // Crimson Red is the app's only theme; light/dark follow [themeMode].
+    val baseScheme = if (darkTheme) crimsonDarkScheme() else crimsonLightScheme()
 
-    val finalScheme = if (darkTheme && amoledBlack) {
+    val amoledAdjusted = if (darkTheme && amoledBlack) {
         baseScheme.copy(
             background = Color.Black,
             surface = Color.Black,
             surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color(0xFF0A0A0D),
-            surfaceContainer = Color(0xFF111216),
-            surfaceContainerHigh = Color(0xFF1A1C22),
-            surfaceContainerHighest = Color(0xFF23262E),
+            surfaceContainerLow = Color(0xFF100708),
+            surfaceContainer = Color(0xFF1A0D0F),
+            surfaceContainerHigh = Color(0xFF241315),
+            surfaceContainerHighest = Color(0xFF2F191C),
         )
     } else {
         baseScheme
     }
+
+    // Smooth 350ms theme transition on core surface & accent tokens
+    val animSpec = tween<Color>(durationMillis = 350)
+    val animatedPrimary by animateColorAsState(amoledAdjusted.primary, animSpec, label = "primary")
+    val animatedPrimaryContainer by animateColorAsState(amoledAdjusted.primaryContainer, animSpec, label = "primaryContainer")
+    val animatedBackground by animateColorAsState(amoledAdjusted.background, animSpec, label = "background")
+    val animatedSurface by animateColorAsState(amoledAdjusted.surface, animSpec, label = "surface")
+    val animatedSurfaceLow by animateColorAsState(amoledAdjusted.surfaceContainerLow, animSpec, label = "surfaceLow")
+    val animatedSurfaceContainer by animateColorAsState(amoledAdjusted.surfaceContainer, animSpec, label = "surfaceContainer")
+
+    val finalScheme = amoledAdjusted.copy(
+        primary = animatedPrimary,
+        primaryContainer = animatedPrimaryContainer,
+        background = animatedBackground,
+        surface = animatedSurface,
+        surfaceContainerLow = animatedSurfaceLow,
+        surfaceContainer = animatedSurfaceContainer,
+    )
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -72,10 +85,14 @@ fun NamaoTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = finalScheme,
-        typography = NamaoTypography,
-        shapes = NamaoShapes,
-        content = content,
-    )
+    CompositionLocalProvider(
+        LocalIsDarkTheme provides darkTheme,
+    ) {
+        MaterialTheme(
+            colorScheme = finalScheme,
+            typography = NamaoTypography,
+            shapes = NamaoShapes,
+            content = content,
+        )
+    }
 }

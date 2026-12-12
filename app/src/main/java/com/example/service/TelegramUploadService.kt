@@ -29,21 +29,38 @@ class TelegramUploadService(
         if (config.botToken.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Bot token is required"))
         }
+        if (config.chatId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("User ID or Channel ID is required"))
+        }
         runCatching {
-            val url = "${config.effectiveBaseUrl}/bot${config.botToken}/getMe"
-            val req = Request.Builder().url(url).get().build()
-            okHttpClient.newCall(req).execute().use { resp ->
+            val meUrl = "${config.effectiveBaseUrl}/bot${config.botToken}/getMe"
+            val meReq = Request.Builder().url(meUrl).get().build()
+            val username = okHttpClient.newCall(meReq).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    throw IOException("Telegram API HTTP ${resp.code}")
+                    throw IOException("Invalid Bot Token (HTTP ${resp.code})")
                 }
                 val json = JSONObject(body)
                 if (!json.optBoolean("ok", false)) {
                     throw IOException(json.optString("description", "Invalid bot token"))
                 }
-                val username = json.optJSONObject("result")?.optString("username").orEmpty()
-                "@$username"
+                json.optJSONObject("result")?.optString("username").orEmpty()
             }
+
+            // Also verify the User ID / Channel ID is reachable by this bot
+            val encodedChatId = java.net.URLEncoder.encode(config.chatId.trim(), "UTF-8")
+            val chatUrl = "${config.effectiveBaseUrl}/bot${config.botToken}/getChat?chat_id=$encodedChatId"
+            val chatReq = Request.Builder().url(chatUrl).get().build()
+            okHttpClient.newCall(chatReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                if (!resp.isSuccessful || json?.optBoolean("ok", false) != true) {
+                    val desc = json?.optString("description")?.takeIf { it.isNotBlank() }
+                        ?: "HTTP ${resp.code}"
+                    throw IOException("Bot token OK (@$username), but User/Channel ID failed: $desc")
+                }
+            }
+            "@$username"
         }
     }
 

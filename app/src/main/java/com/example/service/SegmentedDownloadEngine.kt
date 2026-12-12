@@ -48,7 +48,8 @@ class SegmentedDownloadEngine(
 ) {
 
     companion object {
-        private const val IO_BUFFER_BYTES = 256 * 1024 // 256 KB buffered reads/writes
+        private const val IO_BUFFER_BYTES = 512 * 1024 // 512 KB buffered writes (avoids flash/syscall stalls)
+        private const val READ_CHUNK_BYTES = 64 * 1024 // 64 KB network read buffer
         private const val PROGRESS_EMIT_MS = 100L      // ~10 Hz progress updates
         private const val DB_CHECKPOINT_MS = 1500L     // Avoid SQLite WAL lock inside hot loop
         private const val MIN_STEAL_REMAINING_BYTES = 512L * 1024L
@@ -358,28 +359,51 @@ class SegmentedDownloadEngine(
                     val body = response.body ?: throw IOException("Empty response body")
                     RandomAccessFile(destTempFile, "rw").use { raf ->
                         raf.seek(startPos)
-                        val buffer = ByteArray(IO_BUFFER_BYTES)
+                        val readBuf = ByteArray(READ_CHUNK_BYTES)
+                        val writeAcc = ByteArray(IO_BUFFER_BYTES)
+                        var accLen = 0
                         val stream = body.byteStream()
                         var lastCheckpoint = System.currentTimeMillis()
-                        while (isActive) {
-                            val currentTargetEnd = task.endByte.get()
-                            val currentOffset = task.startByte + task.bytesDone.get()
-                            val remainingAllowed = (currentTargetEnd - currentOffset) + 1L
-                            if (remainingAllowed <= 0L) break
+                        try {
+                            while (isActive) {
+                                val currentTargetEnd = task.endByte.get()
+                                val currentOffset = task.startByte + task.bytesDone.get()
+                                val remainingAllowed = (currentTargetEnd - currentOffset) + 1L
+                                if (remainingAllowed <= 0L) break
 
-                            val maxRead = min(buffer.size.toLong(), remainingAllowed).toInt()
-                            val read = stream.read(buffer, 0, maxRead)
-                            if (read == -1) break
+                                val maxRead = min(readBuf.size.toLong(), remainingAllowed).toInt()
+                                val read = stream.read(readBuf, 0, maxRead)
+                                if (read == -1) break
 
-                            raf.write(buffer, 0, read)
-                            task.bytesDone.addAndGet(read.toLong())
-                            totalDone.addAndGet(read.toLong())
-                            limiter.consume(read)
+                                if (accLen + read > writeAcc.size) {
+                                    if (accLen > 0) {
+                                        raf.write(writeAcc, 0, accLen)
+                                        accLen = 0
+                                    }
+                                    if (read >= writeAcc.size) {
+                                        raf.write(readBuf, 0, read)
+                                    } else {
+                                        System.arraycopy(readBuf, 0, writeAcc, 0, read)
+                                        accLen = read
+                                    }
+                                } else {
+                                    System.arraycopy(readBuf, 0, writeAcc, accLen, read)
+                                    accLen += read
+                                }
 
-                            val now = System.currentTimeMillis()
-                            if (now - lastCheckpoint >= DB_CHECKPOINT_MS) {
-                                lastCheckpoint = now
-                                planner.persistCheckpoint(task)
+                                task.bytesDone.addAndGet(read.toLong())
+                                totalDone.addAndGet(read.toLong())
+                                limiter.consume(read)
+
+                                val now = System.currentTimeMillis()
+                                if (now - lastCheckpoint >= DB_CHECKPOINT_MS) {
+                                    lastCheckpoint = now
+                                    planner.persistCheckpoint(task)
+                                }
+                            }
+                        } finally {
+                            if (accLen > 0) {
+                                raf.write(writeAcc, 0, accLen)
                             }
                         }
                     }

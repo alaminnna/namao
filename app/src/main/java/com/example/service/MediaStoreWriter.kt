@@ -27,8 +27,9 @@ data class SavedFileResult(
 class MediaStoreWriter(private val context: Context) {
 
     fun tempDirectory(): File {
-        val base = context.getExternalFilesDir(null) ?: context.filesDir
-        return File(base, "temp_downloads").apply { mkdirs() }
+        // Use fast internal ext4/f2fs storage (filesDir) instead of FUSE external storage
+        // to prevent severe random-write throttling across multi-connection workers.
+        return File(context.filesDir, "temp_downloads").apply { mkdirs() }
     }
 
     fun createTempFile(downloadId: String, ext: String): File {
@@ -38,8 +39,7 @@ class MediaStoreWriter(private val context: Context) {
     fun hasEnoughFreeSpace(requiredBytes: Long): Boolean {
         if (requiredBytes <= 0L) return true
         return try {
-            val path = context.getExternalFilesDir(null) ?: context.filesDir
-            val stat = StatFs(path.absolutePath)
+            val stat = StatFs(context.filesDir.absolutePath)
             val available = stat.availableBytes
             available > requiredBytes + (16L * 1024L * 1024L)
         } catch (_: Exception) {
@@ -49,8 +49,7 @@ class MediaStoreWriter(private val context: Context) {
 
     fun availableSpaceBytes(): Long {
         return try {
-            val path = context.getExternalFilesDir(null) ?: context.filesDir
-            StatFs(path.absolutePath).availableBytes
+            StatFs(context.filesDir.absolutePath).availableBytes
         } catch (_: Exception) {
             0L
         }

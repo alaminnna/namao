@@ -13,6 +13,14 @@
 /captures
 .externalNativeBuild
 .cxx
+# Rust native engine build artifacts (scripts/build-mdm-android.ps1 rebuilds)
+/native/target/
+app/src/main/jniLibs/
+# Release signing keystore (keep backed up outside git; see APK_OPTIMIZATION_REPORT.md)
+/my-upload-key.jks
 local.properties
 .env
 debug.keystore
+node_modules/
+.vscode/
+fb_err.txt

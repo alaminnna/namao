@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -150,9 +151,11 @@ fun FloatingPillTabBar(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
+            val barColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+
             Surface(
                 shape = RoundedCornerShape(34.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                color = barColor,
                 tonalElevation = 8.dp,
                 shadowElevation = 12.dp,
                 modifier = Modifier.height(64.dp),
@@ -500,20 +503,33 @@ fun WavyProgressBar(
     val activeColor = MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
 
-    val infiniteTransition = rememberInfiniteTransition(label = "wavy_progress")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "wave_phase",
-    )
+    val phase = if (isActive && !reduceAnimations) {
+        val infiniteTransition = rememberInfiniteTransition(label = "wavy_progress")
+        val rawPhase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "wave_phase",
+        )
+        val quantized by remember {
+            derivedStateOf {
+                val cycle = (2f * PI).toFloat()
+                (rawPhase * 36f / cycle).roundToInt() * cycle / 36f
+            }
+        }
+        quantized
+    } else {
+        0f
+    }
+
+    val wavePath = remember { Path() }
 
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = if (reduceAnimations) tween(0) else tween(durationMillis = 140, easing = LinearEasing),
+        animationSpec = if (reduceAnimations) tween(0) else tween(durationMillis = 180, easing = LinearEasing),
         label = "progress_smooth",
     )
 
@@ -559,18 +575,18 @@ fun WavyProgressBar(
 
         if (activeWidth > 2f) {
             if (isActive && !reduceAnimations && activeWidth > 16f) {
-                val path = Path()
+                wavePath.reset()
                 val amplitude = 2.4.dp.toPx()
                 val wavelength = 18.dp.toPx()
                 var x = 0f
-                path.moveTo(0f, midY + sin(phase) * amplitude)
+                wavePath.moveTo(0f, midY + sin(phase) * amplitude)
                 while (x <= activeWidth) {
                     val y = midY + sin((x / wavelength) * 2f * PI.toFloat() - phase) * amplitude
-                    path.lineTo(x, y)
-                    x += 3f
+                    wavePath.lineTo(x, y)
+                    x += 6f
                 }
                 drawPath(
-                    path = path,
+                    path = wavePath,
                     color = activeColor,
                     style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
                 )
@@ -590,70 +606,75 @@ fun WavyProgressBar(
 @Composable
 fun NamaoHeroArtwork(
     modifier: Modifier = Modifier,
+    reduceAnimations: Boolean = false,
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-    val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
-    val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
+    val surfaceContainerHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+
+    val infiniteTransition = rememberInfiniteTransition(label = "namao_hero_float")
+    val floatOffsetDp by infiniteTransition.animateFloat(
+        initialValue = -5f,
+        targetValue = 5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "float_y",
+    )
+    val scalePulse by infiniteTransition.animateFloat(
+        initialValue = 0.985f,
+        targetValue = 1.025f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "scale_pulse",
+    )
+    // Quantize both hero animations to coarse steps (~30 fps): visually
+    // identical drift, far fewer graphics-layer invalidations.
+    val floatOffsetStep by remember {
+        derivedStateOf { (floatOffsetDp * 2f).roundToInt() / 2f }
+    }
+    val scalePulseStep by remember {
+        derivedStateOf { (scalePulse * 250f).roundToInt() / 250f }
+    }
 
     Box(
         modifier = modifier
-            .size(116.dp)
+            .size(124.dp)
+            .graphicsLayer {
+                if (!reduceAnimations) {
+                    translationY = floatOffsetStep.dp.toPx()
+                    scaleX = scalePulseStep
+                    scaleY = scalePulseStep
+                }
+            }
             .clip(RoundedCornerShape(34.dp))
             .background(
                 Brush.linearGradient(
                     listOf(
-                        primaryContainer,
-                        tertiaryContainer.copy(alpha = 0.85f),
+                        primaryContainer.copy(alpha = 0.45f),
+                        surfaceContainerHigh.copy(alpha = 0.85f),
                     ),
                 ),
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(20.dp)) {
-            val w = size.width
-            val h = size.height
-            drawCircle(
-                color = primary.copy(alpha = 0.16f),
-                radius = w * 0.44f,
-                center = Offset(w * 0.5f, h * 0.5f),
-            )
-            // Flanking parallel segmented stream pillars
-            listOf(0.24f, 0.76f).forEach { xPos ->
-                drawLine(
-                    color = primary,
-                    start = Offset(w * xPos, h * 0.24f),
-                    end = Offset(w * xPos, h * 0.42f),
-                    strokeWidth = 6.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
-            // Center shaft
-            drawLine(
-                color = onPrimaryContainer,
-                start = Offset(w * 0.5f, h * 0.15f),
-                end = Offset(w * 0.5f, h * 0.68f),
-                strokeWidth = 7.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-            // Chevron arrow head
-            val arrowPath = Path().apply {
-                moveTo(w * 0.24f, h * 0.48f)
-                lineTo(w * 0.5f, h * 0.72f)
-                lineTo(w * 0.76f, h * 0.48f)
-            }
-            drawPath(
-                path = arrowPath,
-                color = onPrimaryContainer,
-                style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-            // Base capsule bar
-            drawLine(
-                color = primary,
-                start = Offset(w * 0.22f, h * 0.87f),
-                end = Offset(w * 0.78f, h * 0.87f),
-                strokeWidth = 6.dp.toPx(),
-                cap = StrokeCap.Round,
+        Box(
+            modifier = Modifier
+                .size(92.dp)
+                .clip(CircleShape)
+                .background(primary.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.namao_logo),
+                contentDescription = "Namao Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp),
             )
         }
     }
@@ -663,43 +684,20 @@ fun NamaoHeroArtwork(
 fun NamaoBrandBadge(
     modifier: Modifier = Modifier,
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-    val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
-
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = primaryContainer,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
         modifier = modifier.size(34.dp),
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(7.dp)) {
-            val w = size.width
-            val h = size.height
-            drawLine(
-                color = onPrimaryContainer,
-                start = Offset(w * 0.5f, h * 0.12f),
-                end = Offset(w * 0.5f, h * 0.68f),
-                strokeWidth = 2.6.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-            val path = Path().apply {
-                moveTo(w * 0.22f, h * 0.46f)
-                lineTo(w * 0.5f, h * 0.72f)
-                lineTo(w * 0.78f, h * 0.46f)
-            }
-            drawPath(
-                path = path,
-                color = onPrimaryContainer,
-                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-            drawLine(
-                color = primary,
-                start = Offset(w * 0.2f, h * 0.88f),
-                end = Offset(w * 0.8f, h * 0.88f),
-                strokeWidth = 2.4.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-        }
+        Image(
+            painter = painterResource(id = R.drawable.namao_logo),
+            contentDescription = "Namao Logo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(5.dp),
+        )
     }
 }
 

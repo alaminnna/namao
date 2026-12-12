@@ -11,16 +11,19 @@ import com.example.data.prefs.NamaoSettings
 import com.example.data.prefs.TelegramConfig
 import com.example.domain.logic.DownloadRouter
 import com.example.domain.logic.UrlExtractor
+import com.example.domain.model.DownloadEngineMode
 import com.example.domain.model.DownloadState
 import com.example.domain.model.ExtractionErrorKind
 import com.example.domain.model.FormatOption
 import com.example.domain.model.MediaInfoResult
 import com.example.domain.model.PlaylistEntry
+import com.example.service.ExtractionCacheStats
 import com.example.service.MediaExtractionException
-import com.example.ui.theme.SeedPalette
 import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -35,8 +38,17 @@ import kotlinx.coroutines.launch
 
 sealed class ExtractionUiState {
     data object Idle : ExtractionUiState()
-    data class Loading(val url: String) : ExtractionUiState()
-    data class Success(val result: MediaInfoResult) : ExtractionUiState()
+    data class Loading(
+        val url: String,
+        val stage: com.example.domain.model.ExtractionStage =
+            com.example.domain.model.ExtractionStage.DETECTING_PLATFORM,
+    ) : ExtractionUiState()
+    data class Success(
+        val result: MediaInfoResult,
+        val isFromCache: Boolean = false,
+        val cachedAtMs: Long? = null,
+        val isRefreshingInBackground: Boolean = false,
+    ) : ExtractionUiState()
     data class Error(
         val url: String,
         val message: String,
@@ -61,6 +73,7 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
     private val database = container.database
     private val coordinator = container.downloadCoordinator
     private val extractor = container.mediaExtractorService
+    private val extractionCache = container.extractionCacheManager
     private val cookieRepo = container.cookieRepository
     private val mediaStoreWriter = container.mediaStoreWriter
     private val telegramService = container.telegramUploadService
@@ -101,6 +114,9 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
     private val _tempCacheBytes = MutableStateFlow(0L)
     val tempCacheBytes: StateFlow<Long> = _tempCacheBytes.asStateFlow()
 
+    private val _extractionCacheStats = MutableStateFlow(ExtractionCacheStats(0, 0L))
+    val extractionCacheStats: StateFlow<ExtractionCacheStats> = _extractionCacheStats.asStateFlow()
+
     private val _telegramTestStatus = MutableStateFlow<String?>(null)
     val telegramTestStatus: StateFlow<String?> = _telegramTestStatus.asStateFlow()
 
@@ -111,17 +127,39 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
     val requestNotificationPermission: SharedFlow<Unit> = _requestNotificationPermission.asSharedFlow()
 
     private var lastHandledClipboardHash: String? = null
+    private val handledClipboardHashes = mutableSetOf<String>()
     private var fetchJob: Job? = null
     private var autoFetchTimerJob: Job? = null
     private var hasAskedNotificationsThisSession = false
 
+    private val _activeSessionDownloads =
+        MutableStateFlow<List<com.example.data.db.DownloadEntity>>(emptyList())
+
+    /** Downloads recovered at cold start; non-empty shows the session sheet once. */
+    val activeSessionDownloads: StateFlow<List<com.example.data.db.DownloadEntity>> =
+        _activeSessionDownloads.asStateFlow()
+
+    private var activeSessionSheetHandled = false
+
     init {
         viewModelScope.launch {
             cookieRepo.ensurePresetsSeeded()
-            coordinator.restoreInterruptedOnStartup(fromBoot = false)
+            // Deterministic startup order (no race with the UI): restore
+            // interrupted downloads first, then surface the session sheet
+            // if any are active/recoverable.
+            val recovered = coordinator.restoreInterrupted(fromBoot = false)
+            if (recovered.isNotEmpty() && !activeSessionSheetHandled) {
+                _activeSessionDownloads.value = recovered
+            }
             refreshStorageStats()
             _sendToTelegramToggle.value = settingsStore.settings.first().telegramAutoSend
         }
+    }
+
+    /** Dismisses the startup session sheet for this process (never re-shows). */
+    fun dismissActiveSessionSheet() {
+        activeSessionSheetHandled = true
+        _activeSessionDownloads.value = emptyList()
     }
 
     fun updateUrlInput(newUrl: String) {
@@ -134,11 +172,20 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onClipboardTextDetected(rawClipboard: String?) {
         viewModelScope.launch {
-            val currentSettings = settings.value
+            val currentSettings = settingsStore.settings.first()
             if (!currentSettings.clipboardAutoDetect) return@launch
+            if (_extractionState.value !is ExtractionUiState.Idle) return@launch
             val extracted = UrlExtractor.extractFirstUrl(rawClipboard) ?: return@launch
             val hash = UrlExtractor.sha256(extracted)
-            if (hash == lastHandledClipboardHash) return@launch
+            if (hash == lastHandledClipboardHash ||
+                hash == currentSettings.lastHandledClipboardHash ||
+                hash in handledClipboardHashes
+            ) {
+                return@launch
+            }
+
+            // Mark immediately so a focus bounce (e.g. sheet/dialog) never re-opens for this link
+            markHashHandled(hash)
 
             val candidate = ClipboardCandidate(
                 url = extracted,
@@ -160,15 +207,23 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun markHashHandled(hash: String) {
+        lastHandledClipboardHash = hash
+        handledClipboardHashes.add(hash)
+        viewModelScope.launch {
+            settingsStore.setLastHandledClipboardHash(hash)
+        }
+    }
+
     fun dismissClipboardCandidate() {
         autoFetchTimerJob?.cancel()
-        lastHandledClipboardHash = _clipboardCandidate.value?.urlHash
+        _clipboardCandidate.value?.urlHash?.let { markHashHandled(it) }
         _clipboardCandidate.value = null
     }
 
     fun acceptClipboardCandidateAndFetch() {
         val candidate = _clipboardCandidate.value ?: return
-        lastHandledClipboardHash = candidate.urlHash
+        markHashHandled(candidate.urlHash)
         _clipboardCandidate.value = null
         _urlInput.value = candidate.url
         fetchFormats(candidate.url)
@@ -176,24 +231,74 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingExternalUrl(rawText: String?) {
         val url = UrlExtractor.extractFirstUrl(rawText) ?: return
-        lastHandledClipboardHash = UrlExtractor.sha256(url)
+        markHashHandled(UrlExtractor.sha256(url))
         _clipboardCandidate.value = null
         _urlInput.value = url
         fetchFormats(url)
     }
 
-    fun fetchFormats(rawUrl: String = _urlInput.value, forceWithCookies: Boolean = false) {
+    fun fetchFormats(
+        rawUrl: String = _urlInput.value,
+        forceWithCookies: Boolean = false,
+        forceRefresh: Boolean = false,
+    ) {
         val extracted = UrlExtractor.extractFirstUrl(rawUrl) ?: rawUrl.trim()
         if (!UrlExtractor.isValidHttpUrl(extracted)) {
             _snackbarEvents.tryEmit("Enter a valid http:// or https:// link")
             return
         }
+        markHashHandled(UrlExtractor.sha256(extracted))
         _urlInput.value = extracted
         fetchJob?.cancel()
         fetchJob = viewModelScope.launch {
+            if (!forceRefresh && !forceWithCookies) {
+                val cached = extractionCache.get(extracted)
+                if (cached != null) {
+                    val expiringSoon = cached.isExpiringSoon()
+                    _extractionState.value = ExtractionUiState.Success(
+                        result = cached.result,
+                        isFromCache = true,
+                        cachedAtMs = cached.cachedAtMs,
+                        isRefreshingInBackground = expiringSoon,
+                    )
+                    if (!expiringSoon) {
+                        return@launch
+                    }
+                    // Signed CDN URLs expire in <5 min: silently refresh in background
+                    runCatching {
+                        val fresh = extractor.resolve(extracted, forceWithCookies = false)
+                        extractionCache.put(extracted, fresh)
+                        _extractionState.value = ExtractionUiState.Success(
+                            result = fresh,
+                            isFromCache = false,
+                            cachedAtMs = System.currentTimeMillis(),
+                            isRefreshingInBackground = false,
+                        )
+                    }.onFailure {
+                        val cur = _extractionState.value
+                        if (cur is ExtractionUiState.Success) {
+                            _extractionState.value = cur.copy(isRefreshingInBackground = false)
+                        }
+                    }
+                    return@launch
+                }
+            }
+
             _extractionState.value = ExtractionUiState.Loading(extracted)
             try {
-                val result = extractor.resolve(extracted, forceWithCookies = forceWithCookies)
+                val result = kotlinx.coroutines.withTimeoutOrNull(EXTRACTION_TIMEOUT_MS) {
+                    extractor.resolve(extracted, forceWithCookies = forceWithCookies) { stage ->
+                        val current = _extractionState.value
+                        if (current is ExtractionUiState.Loading && current.url == extracted) {
+                            _extractionState.value = current.copy(stage = stage)
+                        }
+                    }
+                } ?: throw MediaExtractionException(
+                    message = "Extraction timed out. Check your connection and retry.",
+                    errorKind = ExtractionErrorKind.NETWORK,
+                    rawError = "extraction exceeded ${EXTRACTION_TIMEOUT_MS}ms",
+                )
+                extractionCache.put(extracted, result)
                 database.recentLinkDao().upsert(
                     RecentLinkEntity(
                         url = result.url,
@@ -202,7 +307,12 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
                         thumbnailUrl = result.thumbnailUrl,
                     ),
                 )
-                _extractionState.value = ExtractionUiState.Success(result)
+                _extractionState.value = ExtractionUiState.Success(
+                    result = result,
+                    isFromCache = false,
+                    cachedAtMs = System.currentTimeMillis(),
+                )
+                refreshStorageStats()
             } catch (e: MediaExtractionException) {
                 _extractionState.value = ExtractionUiState.Error(
                     url = extracted,
@@ -287,7 +397,13 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
         _sendToTelegramToggle.value = enabled
     }
 
-    fun startDownload(mediaInfo: MediaInfoResult, format: FormatOption) {
+    fun startDownload(
+        mediaInfo: MediaInfoResult,
+        format: FormatOption,
+        customFileName: String? = null,
+        connectionsOverride: Int? = null,
+        keepSheetOpen: Boolean = false,
+    ) {
         viewModelScope.launch {
             if (!hasAskedNotificationsThisSession) {
                 hasAskedNotificationsThisSession = true
@@ -298,9 +414,14 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
                     mediaInfo = mediaInfo,
                     format = format,
                     sendToTelegram = _sendToTelegramToggle.value,
+                    customFileName = customFileName,
+                    connectionsOverride = connectionsOverride,
                 )
-                _extractionState.value = ExtractionUiState.Idle
-                _snackbarEvents.tryEmit("Download started • ${format.qualityBadge}")
+                if (!keepSheetOpen) {
+                    _extractionState.value = ExtractionUiState.Idle
+                }
+                val actionLabel = if (keepSheetOpen) "Queued" else "Download started"
+                _snackbarEvents.tryEmit("$actionLabel • ${format.qualityBadge}")
                 refreshStorageStats()
             } catch (t: Throwable) {
                 _snackbarEvents.tryEmit(t.message ?: "Failed to queue download")
@@ -427,19 +548,39 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshStorageStats() {
-        _availableStorageBytes.value = mediaStoreWriter.availableSpaceBytes()
-        _tempCacheBytes.value = mediaStoreWriter.tempCacheSizeBytes()
+        viewModelScope.launch {
+            val (avail, temp, cache) = withContext(Dispatchers.IO) {
+                Triple(
+                    mediaStoreWriter.availableSpaceBytes(),
+                    mediaStoreWriter.tempCacheSizeBytes(),
+                    extractionCache.stats(),
+                )
+            }
+            _availableStorageBytes.value = avail
+            _tempCacheBytes.value = temp
+            _extractionCacheStats.value = cache
+        }
     }
 
     fun clearTempCache() {
-        val cleared = mediaStoreWriter.clearTempFiles()
-        refreshStorageStats()
-        _snackbarEvents.tryEmit("Freed ${UrlExtractor.formatBytes(cleared)} of temporary cache")
+        viewModelScope.launch {
+            val cleared = withContext(Dispatchers.IO) {
+                mediaStoreWriter.clearTempFiles()
+            }
+            refreshStorageStats()
+            _snackbarEvents.tryEmit("Freed ${UrlExtractor.formatBytes(cleared)} of temporary cache")
+        }
+    }
+
+    fun clearExtractionCache() {
+        viewModelScope.launch {
+            extractionCache.clearAll()
+            refreshStorageStats()
+            _snackbarEvents.tryEmit("Cleared link extraction cache")
+        }
     }
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsStore.setThemeMode(mode) }
-    fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { settingsStore.setDynamicColor(enabled) }
-    fun setSeedPalette(palette: SeedPalette) = viewModelScope.launch { settingsStore.setSeedPalette(palette) }
     fun setAmoledBlack(enabled: Boolean) = viewModelScope.launch { settingsStore.setAmoledBlack(enabled) }
     fun setReduceAnimations(enabled: Boolean) = viewModelScope.launch { settingsStore.setReduceAnimations(enabled) }
     fun setDownloadFolder(name: String) = viewModelScope.launch { settingsStore.setDownloadFolder(name) }
@@ -451,6 +592,21 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
     fun setResumeOnBoot(enabled: Boolean) = viewModelScope.launch { settingsStore.setResumeOnBoot(enabled) }
     fun setClipboardAutoDetect(enabled: Boolean) = viewModelScope.launch { settingsStore.setClipboardAutoDetect(enabled) }
     fun setAutoFetchOnDetect(enabled: Boolean) = viewModelScope.launch { settingsStore.setAutoFetchOnDetect(enabled) }
+    fun setDownloadEngine(mode: DownloadEngineMode) = viewModelScope.launch { settingsStore.setDownloadEngine(mode) }
+
+    fun updateYtDlpNow() {
+        viewModelScope.launch {
+            _snackbarEvents.tryEmit("Checking for yt-dlp update...")
+            val msg = withContext(Dispatchers.IO) {
+                runCatching {
+                    com.example.service.YtDlpRuntime.forceUpdate(getApplication())
+                }.getOrElse { e ->
+                    "Update failed: ${e.message ?: "network error"}"
+                }
+            }
+            _snackbarEvents.tryEmit("yt-dlp: $msg")
+        }
+    }
     fun setTelegramAutoSend(enabled: Boolean) = viewModelScope.launch {
         settingsStore.setTelegramAutoSend(enabled)
         _sendToTelegramToggle.value = enabled
@@ -463,5 +619,9 @@ class NamaoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun emitSnackbar(message: String) {
         _snackbarEvents.tryEmit(message)
+    }
+
+    companion object {
+        private const val EXTRACTION_TIMEOUT_MS = 75_000L
     }
 }

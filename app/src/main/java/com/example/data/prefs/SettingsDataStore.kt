@@ -8,7 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.ui.theme.SeedPalette
+import com.example.domain.model.DownloadEngineMode
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -17,8 +17,6 @@ private val Context.namaoPrefs: DataStore<Preferences> by preferencesDataStore(n
 
 data class NamaoSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColor: Boolean = true,
-    val seedPalette: SeedPalette = SeedPalette.TEAL,
     val amoledBlack: Boolean = false,
     val reduceAnimations: Boolean = false,
     val downloadFolderName: String = "Namao",
@@ -30,6 +28,8 @@ data class NamaoSettings(
     val resumeOnBoot: Boolean = true,
     val clipboardAutoDetect: Boolean = true,
     val autoFetchOnDetect: Boolean = true,
+    val lastHandledClipboardHash: String = "",
+    val downloadEngine: DownloadEngineMode = DownloadEngineMode.MDM_AUTO,
     val telegramAutoSend: Boolean = false,
     val telegramDeleteAfterUpload: Boolean = false,
     val telegramWifiOnly: Boolean = true,
@@ -41,8 +41,6 @@ class SettingsDataStore(private val context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
-        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
-        val SEED_PALETTE = stringPreferencesKey("seed_palette")
         val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         val REDUCE_ANIMATIONS = booleanPreferencesKey("reduce_animations")
         val DOWNLOAD_FOLDER = stringPreferencesKey("download_folder")
@@ -54,6 +52,8 @@ class SettingsDataStore(private val context: Context) {
         val RESUME_ON_BOOT = booleanPreferencesKey("resume_on_boot")
         val CLIPBOARD_AUTO = booleanPreferencesKey("clipboard_auto")
         val AUTO_FETCH = booleanPreferencesKey("auto_fetch")
+        val LAST_CLIPBOARD_HASH = stringPreferencesKey("last_clipboard_hash")
+        val DOWNLOAD_ENGINE = stringPreferencesKey("download_engine")
         val TG_AUTO_SEND = booleanPreferencesKey("tg_auto_send")
         val TG_DELETE_AFTER = booleanPreferencesKey("tg_delete_after")
         val TG_WIFI_ONLY = booleanPreferencesKey("tg_wifi_only")
@@ -64,8 +64,6 @@ class SettingsDataStore(private val context: Context) {
     val settings: Flow<NamaoSettings> = context.namaoPrefs.data.map { prefs ->
         NamaoSettings(
             themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.key),
-            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
-            seedPalette = SeedPalette.fromKey(prefs[Keys.SEED_PALETTE] ?: SeedPalette.TEAL.key),
             amoledBlack = prefs[Keys.AMOLED_BLACK] ?: false,
             reduceAnimations = prefs[Keys.REDUCE_ANIMATIONS] ?: false,
             downloadFolderName = (prefs[Keys.DOWNLOAD_FOLDER] ?: "Namao").ifBlank { "Namao" },
@@ -77,6 +75,8 @@ class SettingsDataStore(private val context: Context) {
             resumeOnBoot = prefs[Keys.RESUME_ON_BOOT] ?: true,
             clipboardAutoDetect = prefs[Keys.CLIPBOARD_AUTO] ?: true,
             autoFetchOnDetect = prefs[Keys.AUTO_FETCH] ?: true,
+            lastHandledClipboardHash = prefs[Keys.LAST_CLIPBOARD_HASH] ?: "",
+            downloadEngine = DownloadEngineMode.fromKey(prefs[Keys.DOWNLOAD_ENGINE] ?: DownloadEngineMode.MDM_AUTO.key),
             telegramAutoSend = prefs[Keys.TG_AUTO_SEND] ?: false,
             telegramDeleteAfterUpload = prefs[Keys.TG_DELETE_AFTER] ?: false,
             telegramWifiOnly = prefs[Keys.TG_WIFI_ONLY] ?: true,
@@ -90,8 +90,6 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setThemeMode(mode: ThemeMode) = update { it[Keys.THEME_MODE] = mode.key }
-    suspend fun setDynamicColor(enabled: Boolean) = update { it[Keys.DYNAMIC_COLOR] = enabled }
-    suspend fun setSeedPalette(palette: SeedPalette) = update { it[Keys.SEED_PALETTE] = palette.key }
     suspend fun setAmoledBlack(enabled: Boolean) = update { it[Keys.AMOLED_BLACK] = enabled }
     suspend fun setReduceAnimations(enabled: Boolean) = update { it[Keys.REDUCE_ANIMATIONS] = enabled }
     suspend fun setDownloadFolder(name: String) = update { it[Keys.DOWNLOAD_FOLDER] = name.trim().ifBlank { "Namao" } }
@@ -103,6 +101,8 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setResumeOnBoot(enabled: Boolean) = update { it[Keys.RESUME_ON_BOOT] = enabled }
     suspend fun setClipboardAutoDetect(enabled: Boolean) = update { it[Keys.CLIPBOARD_AUTO] = enabled }
     suspend fun setAutoFetchOnDetect(enabled: Boolean) = update { it[Keys.AUTO_FETCH] = enabled }
+    suspend fun setLastHandledClipboardHash(hash: String) = update { it[Keys.LAST_CLIPBOARD_HASH] = hash }
+    suspend fun setDownloadEngine(mode: DownloadEngineMode) = update { it[Keys.DOWNLOAD_ENGINE] = mode.key }
     suspend fun setTelegramAutoSend(enabled: Boolean) = update { it[Keys.TG_AUTO_SEND] = enabled }
     suspend fun setTelegramDeleteAfterUpload(enabled: Boolean) = update { it[Keys.TG_DELETE_AFTER] = enabled }
     suspend fun setTelegramWifiOnly(enabled: Boolean) = update { it[Keys.TG_WIFI_ONLY] = enabled }

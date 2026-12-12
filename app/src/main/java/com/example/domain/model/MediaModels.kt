@@ -9,10 +9,20 @@ enum class FormatCategory {
 enum class EngineType(val key: String, val label: String) {
     MULTI_SEGMENT("multi_segment", "Segmented"),
     SINGLE_STREAM("single_stream", "Stream"),
-    HLS_PLAYLIST("hls_playlist", "HLS");
+    HLS_PLAYLIST("hls_playlist", "HLS"),
+    YTDLP("ytdlp", "yt-dlp");
 
     companion object {
         fun fromKey(key: String): EngineType = entries.find { it.key == key } ?: MULTI_SEGMENT
+    }
+}
+
+enum class DownloadEngineMode(val key: String, val label: String, val description: String) {
+    MDM_AUTO("mdm_auto", "MDM (Default)", "Fast multi-connection Rust/Segmented engine"),
+    YTDLP("ytdlp", "yt-dlp Default", "yt-dlp built-in downloader (best for tricky sites)");
+
+    companion object {
+        fun fromKey(key: String): DownloadEngineMode = entries.find { it.key == key } ?: MDM_AUTO
     }
 }
 
@@ -54,6 +64,24 @@ enum class ExtractionErrorKind {
     AUTH_REQUIRED,
     EXTRACTOR_OR_NETWORK,
     UNSUPPORTED,
+    HTTP_400,
+    HTTP_403,
+    HTTP_429,
+    NETWORK,
+    NO_FORMATS,
+    EXPIRED_URL,
+}
+
+/**
+ * Real extraction pipeline stages, reported by the extractor as work
+ * actually happens (no fake percentages). Displayed by the loading sheet.
+ */
+enum class ExtractionStage(val label: String) {
+    DETECTING_PLATFORM("Detecting platform…"),
+    RESOLVING_LINK("Resolving link…"),
+    EXTRACTING_MEDIA("Extracting media information…"),
+    FINDING_FORMATS("Finding available formats…"),
+    PREPARING_OPTIONS("Preparing download options…"),
 }
 
 data class PlaylistEntry(
@@ -114,15 +142,22 @@ data class FormatOption(
         get() = filesize == null && filesizeApprox != null
 
     val qualityBadge: String
-        get() = when {
-            isAudioOnly -> formatNote.ifBlank { "${tbrKbps?.toInt() ?: 128} kbps" }
-            height >= 4320 -> "8K"
-            height >= 2160 -> "4K"
-            height >= 1440 -> "1440p"
-            height > 0 && fps >= 50 -> "${height}p${fps}"
-            height > 0 -> "${height}p"
-            resolution.isNotBlank() -> resolution
-            else -> ext.uppercase()
+        get() {
+            val cleanNote = formatNote.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }
+            val cleanRes = resolution.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }
+            return when {
+                isAudioOnly -> cleanNote ?: "${tbrKbps?.toInt() ?: 128} kbps"
+                height >= 4320 -> "8K"
+                height >= 2160 -> "4K"
+                height >= 1440 -> "1440p"
+                height > 0 && fps >= 50 -> "${height}p${fps}"
+                height > 0 -> "${height}p"
+                cleanNote != null -> cleanNote
+                cleanRes != null -> cleanRes
+                formatId.equals("hd", ignoreCase = true) -> "HD"
+                formatId.equals("sd", ignoreCase = true) -> "SD"
+                else -> ext.uppercase().ifBlank { "VIDEO" }
+            }
         }
 }
 

@@ -12,6 +12,24 @@
 #   public *;
 #}
 
+# --- NAMAO release rules -------------------------------------------------
+# JNI entry points are resolved by exact class+method names from native code
+# (libnamao_mdm.so exports Java_com_example_service_MdmNative_native*).
+# Renaming or stripping them breaks System.loadLibrary callers at runtime.
+-keep class com.example.service.MdmNative { *; }
+-keep class com.example.service.MdmNativeEngine { *; }
+-keep class com.example.BenchmarkActivity { *; }
+-keep class com.example.BenchKeepAliveService { *; }
+
+# yt-dlp runtime reaches Java classes via its own JNI/reflection; the AAR
+# ships consumer rules, this is a belt-and-braces keep for its entry points.
+-keep class com.yausername.youtubedl_android.** { *; }
+-keep class com.yausername.youtubedl_common.** { *; }
+
+# Room/Moshi generated code keeps its own rules; keep entity/DAO names for
+# safety with reflection-based schema validation.
+-keep class com.example.data.db.** { *; }
+
 # Uncomment this to preserve the line number information for
 # debugging stack traces.
 #-keepattributes SourceFile,LineNumberTable

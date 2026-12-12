@@ -13,6 +13,9 @@
    - Queries InnerTube (`ANDROID_VR`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`, `IOS`, `ANDROID`) with minimal headers (no web `Referer` on mobile client `googlevideo.com` URLs to prevent HTTP 403) and skips redundant `oembed` calls when metadata is already present.
    - `DownloadRouter.prepareDisplayFormats` filters storyboards/DRC audio duplicates, deduplicates resolution/codec/bitrate buckets, and synthesizes unified `Video + Audio` (`Auto Merge`) rows by pairing DASH video streams with compatible M4A/WebM audio muxed locally via `MediaMuxerHelper` (`MPEG_4` / `WEBM`).
 
+5. **Actual mdm-engine Integration (supersedes decision 1's "no Rust toolchain" premise)**
+   - The upstream `mdm-engine` crate is now vendored verbatim (`native/crates/engine` @ `d2fd45b`, GPL-3.0-or-later, upstream `Cargo.lock` adopted) and built to `libnamao_mdm.so` through the thin JNI bridge in `native/namao-mdm` (pattern follows upstream's own `crates/android` verifier init). It is NAMAO's primary download engine; the Kotlin port from decision 2 remains only as HLS segment fetcher + no-native-library fallback. See `docs/MDM-INTEGRATION.md` and `native/NOTICE.md` (patch list: `pac`/QuickJS feature-gated off for Android, `browser-connection`/BoringSSL off by default, test-only labserver vendored).
+
 4. **UI, Dark Mode Contrast, Icons & Onboarding**
    - Explicit `onBackground`, `onSurface`, `onSurfaceVariant`, and `outline` tokens across all `SeedPalette` schemes; `OnboardingScreen` wraps content in `Surface(color = MaterialTheme.colorScheme.background)` with 4 pages including a Chrome Custom Tab **Star on GitHub** step prior to `POST_NOTIFICATIONS` permission.
    - Replaced raster launcher/system notification icons with vector `ic_stat_namao.xml`, vector adaptive launcher layers (`ic_launcher_foreground.xml` / `ic_launcher_background.xml`), density-specific PNG/round-masked mipmaps, and standardized `Icons.Rounded.*` UI iconography.

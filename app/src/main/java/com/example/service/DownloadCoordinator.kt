@@ -13,6 +13,7 @@ import com.example.data.prefs.SecureTokenStore
 import com.example.data.prefs.SettingsDataStore
 import com.example.domain.logic.DownloadRouter
 import com.example.domain.logic.UrlExtractor
+import com.example.domain.model.DownloadEngineMode
 import com.example.domain.model.DownloadState
 import com.example.domain.model.EngineType
 import com.example.domain.model.FormatOption
@@ -42,6 +43,8 @@ class DownloadCoordinator(
     private val secureStore: SecureTokenStore,
     private val cookieRepository: CookieRepository,
     private val engine: SegmentedDownloadEngine,
+    private val mdmEngine: MdmNativeEngine? = null,
+    private val ytDlpDownloadEngine: YtDlpDownloadEngine? = null,
     private val mediaStoreWriter: MediaStoreWriter,
     private val telegramService: TelegramUploadService,
     private val mediaExtractorService: MediaExtractorService? = null,
@@ -63,15 +66,34 @@ class DownloadCoordinator(
         mediaInfo: MediaInfoResult,
         format: FormatOption,
         sendToTelegram: Boolean,
+        customFileName: String? = null,
+        connectionsOverride: Int? = null,
     ): String {
         val settings = settingsStore.settings.first()
         val id = UUID.randomUUID().toString()
-        val route = DownloadRouter.route(mediaInfo, format, settings.connectionsPerDownload)
+        val effectivePreferredConn = connectionsOverride?.coerceIn(1, 16) ?: settings.connectionsPerDownload
+        val route = DownloadRouter.route(mediaInfo, format, effectivePreferredConn)
         val ext = format.ext.ifBlank { "mp4" }
-        val baseTitle = mediaInfo.directFileName?.substringBeforeLast('.') ?: mediaInfo.title
+        val requiredBytes = format.effectiveSizeBytes ?: mediaInfo.directFileSize ?: -1L
+        val largeVideoThreshold = 50L * 1024L * 1024L
+        val isAudioOrMp3 = format.isAudioOnly || ext.equals("mp3", true) || ext.equals("m4a", true)
+        val isLargeVideo = !isAudioOrMp3 && (
+            requiredBytes > largeVideoThreshold ||
+                (mediaInfo.siteName.equals("YouTube", true) && format.height >= 1080)
+            )
+        val selectedEngineKey = when {
+            isAudioOrMp3 -> route.engine.key // MP3 / Audio always uses fast MDM/Segmented engine
+            settings.downloadEngine == DownloadEngineMode.YTDLP && ytDlpDownloadEngine != null ->
+                EngineType.YTDLP.key
+            isLargeVideo && ytDlpDownloadEngine != null ->
+                EngineType.YTDLP.key // Large videos use yt-dlp to avoid YouTube/CDN multi-conn 403 blocks
+            else -> route.engine.key
+        }
+        val baseTitle = customFileName?.trim()?.takeIf { it.isNotBlank() }
+            ?: mediaInfo.directFileName?.substringBeforeLast('.')
+            ?: mediaInfo.title
         val fileName = UrlExtractor.sanitizeFileName("$baseTitle.$ext", ext)
 
-        val requiredBytes = format.effectiveSizeBytes ?: mediaInfo.directFileSize ?: -1L
         if (requiredBytes > 0L && !mediaStoreWriter.hasEnoughFreeSpace(requiredBytes)) {
             throw IllegalStateException("Not enough free storage space for ${UrlExtractor.formatBytes(requiredBytes)}.")
         }
@@ -101,7 +123,7 @@ class DownloadCoordinator(
             formatId = format.formatId,
             formatLabel = format.qualityBadge,
             ext = ext,
-            engine = route.engine.key,
+            engine = selectedEngineKey,
             state = DownloadState.QUEUED.key,
             bytesTotal = requiredBytes,
             tempPath = mediaStoreWriter.createTempFile(id, ext).absolutePath,
@@ -183,8 +205,9 @@ class DownloadCoordinator(
                     val refreshed = runCatching {
                         extractor.resolve(item.url, forceWithCookies = !item.cookieHeader.isNullOrBlank())
                     }.getOrNull()
+                    val rawFormatId = item.formatId.removePrefix("mux_")
                     val matchedFmt = refreshed?.formats?.firstOrNull {
-                        it.formatId == item.formatId || it.qualityBadge == item.formatLabel
+                        it.formatId == item.formatId || it.formatId == rawFormatId || it.qualityBadge == item.formatLabel
                     } ?: refreshed?.formats?.let { DownloadRouter.pickBestVideo(it) }
 
                     if (matchedFmt != null) {
@@ -201,14 +224,78 @@ class DownloadCoordinator(
                         )
                         downloadDao.upsert(item)
                         segmentDao.deleteForDownload(item.id)
+                        // mdm-engine would otherwise resume the expired URL
+                        // stored in its resume state: fresh URL means fresh state.
+                        mdmEngine?.discardState(tempFile)
+                        mdmEngine?.discardState(File(mediaStoreWriter.tempDirectory(), "vid_${item.id}.${item.ext}"))
+                        val audExt = if (item.ext.equals("webm", true)) "webm" else "m4a"
+                        mdmEngine?.discardState(File(mediaStoreWriter.tempDirectory(), "aud_${item.id}.$audExt"))
                         runCatching { tempFile.delete() }
-                        executeEngineTransfer(item, tempFile, settings)
+                        try {
+                            executeEngineTransfer(item, tempFile, settings)
+                        } catch (retry403: HttpStatusException) {
+                            val ytdlp = ytDlpDownloadEngine
+                            if (retry403.code == 403 && ytdlp != null && item.engine != EngineType.YTDLP.key) {
+                                val ytdlpItem = item.copy(engine = EngineType.YTDLP.key)
+                                downloadDao.upsert(ytdlpItem)
+                                runCatching { tempFile.delete() }
+                                executeEngineTransfer(ytdlpItem, tempFile, settings)
+                            } else {
+                                throw retry403
+                            }
+                        }
+                    } else {
+                        val ytdlp = ytDlpDownloadEngine
+                        if (ytdlp != null && item.engine != EngineType.YTDLP.key) {
+                            val ytdlpItem = item.copy(engine = EngineType.YTDLP.key)
+                            downloadDao.upsert(ytdlpItem)
+                            mdmEngine?.discardState(tempFile)
+                            runCatching { tempFile.delete() }
+                            executeEngineTransfer(ytdlpItem, tempFile, settings)
+                        } else {
+                            throw httpErr
+                        }
+                    }
+                } else {
+                    val ytdlp = ytDlpDownloadEngine
+                    if (ytdlp != null && item.engine != EngineType.YTDLP.key) {
+                        val ytdlpItem = item.copy(engine = EngineType.YTDLP.key)
+                        downloadDao.upsert(ytdlpItem)
+                        mdmEngine?.discardState(tempFile)
+                        runCatching { tempFile.delete() }
+                        executeEngineTransfer(ytdlpItem, tempFile, settings)
                     } else {
                         throw httpErr
                     }
-                } else {
-                    throw httpErr
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (engineErr: Throwable) {
+                val ytdlp = ytDlpDownloadEngine
+                if (ytdlp != null && item.engine != EngineType.YTDLP.key) {
+                    val ytdlpItem = item.copy(engine = EngineType.YTDLP.key)
+                    downloadDao.upsert(ytdlpItem)
+                    mdmEngine?.discardState(tempFile)
+                    runCatching { tempFile.delete() }
+                    executeEngineTransfer(ytdlpItem, tempFile, settings)
+                } else {
+                    throw engineErr
+                }
+            }
+
+            // Completion guard: a download is only DONE with real bytes on
+            // disk (engines validate Content-Length internally; this catches
+            // empty-file completions from any path).
+            if (!tempFile.exists() || tempFile.length() == 0L) {
+                throw java.io.IOException("Download produced no data (empty file). The server may have refused the transfer.")
+            }
+            // 50% floor only: format sizes may be estimates (filesize_approx
+            // can drift >2% on VBR content); this catches catastrophic
+            // truncation without false-failing valid downloads.
+            if (item.bytesTotal > 0L && tempFile.length() < item.bytesTotal / 2) {
+                throw java.io.IOException(
+                    "Downloaded file is incomplete (${tempFile.length()} of ${item.bytesTotal} bytes).",
+                )
             }
 
             downloadDao.updateStateAndError(item.id, DownloadState.MERGING.key, null, null)
@@ -238,6 +325,80 @@ class DownloadCoordinator(
         }
     }
 
+    /**
+     * Primary path: the vendored Rust mdm-engine via [MdmNativeEngine].
+     * Falls back to the Kotlin [SegmentedDownloadEngine] port only when the
+     * native library is unavailable (ABI without a build), so downloads
+     * never hard-fail on unsupported devices.
+     */
+    private suspend fun downloadViaEngine(
+        downloadId: String,
+        url: String,
+        destTempFile: File,
+        connections: Int,
+        knownTotalBytes: Long = -1L,
+        headers: Map<String, String>,
+        cookieHeader: String?,
+        speedLimitKbpsProvider: () -> Int,
+        autoRetry: Boolean,
+        onProgress: suspend (EngineProgress) -> Unit,
+    ) {
+        val mdm = mdmEngine
+        if (mdm != null) {
+            mdm.ensureInit()
+            if (mdm.available) {
+                try {
+                    mdm.downloadFile(
+                        downloadId = downloadId,
+                        url = url,
+                        destTempFile = destTempFile,
+                        connections = connections,
+                        knownTotalBytes = knownTotalBytes,
+                        headers = headers,
+                        cookieHeader = cookieHeader,
+                        speedLimitKbpsProvider = speedLimitKbpsProvider,
+                        autoRetry = autoRetry,
+                        onProgress = onProgress,
+                    )
+                    return
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (http403: HttpStatusException) {
+                    if (http403.code == 403) throw http403
+                    // Non-403 HTTP errors (e.g. 416/400/503) or range quirks: fall back to Kotlin engine
+                    mdm.discardState(destTempFile)
+                    runCatching { destTempFile.delete() }
+                } catch (_: Throwable) {
+                    // Fallback to Kotlin SegmentedDownloadEngine if native MDM fails
+                    mdm.discardState(destTempFile)
+                    runCatching { destTempFile.delete() }
+                }
+            }
+        }
+        try {
+            engine.downloadFile(
+                downloadId = downloadId,
+                url = url,
+                destTempFile = destTempFile,
+                connections = connections,
+                knownTotalBytes = knownTotalBytes,
+                headers = headers,
+                cookieHeader = cookieHeader,
+                speedLimitKbpsProvider = speedLimitKbpsProvider,
+                autoRetry = autoRetry,
+                onProgress = onProgress,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (http403: HttpStatusException) {
+            throw http403
+        } catch (segErr: Throwable) {
+            // If SegmentedDownloadEngine also stalls/fails and we aren't on a paired sub-stream,
+            // let caller handle or rethrow clearly
+            throw segErr
+        }
+    }
+
     private suspend fun executeEngineTransfer(
         item: DownloadEntity,
         tempFile: File,
@@ -250,7 +411,7 @@ class DownloadCoordinator(
         suspend fun emitDbProgress(progress: EngineProgress, maxFraction: Float = 1f) {
             val now = System.currentTimeMillis()
             val isTerminal = progress.bytesTotal > 0L && progress.bytesDone >= progress.bytesTotal
-            if (!isTerminal && now - lastDbUpdateMs < 95L) return
+            if (!isTerminal && now - lastDbUpdateMs < 350L) return
             lastDbUpdateMs = now
 
             val pct = if (progress.bytesTotal > 0L) {
@@ -270,6 +431,36 @@ class DownloadCoordinator(
         }
 
         when (engineType) {
+            EngineType.YTDLP -> {
+                val ytdlp = ytDlpDownloadEngine
+                if (ytdlp != null) {
+                    ytdlp.download(
+                        downloadId = item.id,
+                        sourceUrl = item.url,
+                        formatId = item.formatId,
+                        ext = item.ext,
+                        destTempFile = tempFile,
+                        knownTotalBytes = item.bytesTotal,
+                        cookieHeader = item.cookieHeader,
+                        speedLimitKbpsProvider = { latestSettings.value.speedLimitKbps },
+                        onProgress = { progress -> emitDbProgress(progress) },
+                    )
+                } else {
+                    downloadViaEngine(
+                        downloadId = item.id,
+                        url = item.resolvedUrl,
+                        destTempFile = tempFile,
+                        connections = item.connections,
+                        knownTotalBytes = item.bytesTotal,
+                        headers = headers,
+                        cookieHeader = item.cookieHeader,
+                        speedLimitKbpsProvider = { latestSettings.value.speedLimitKbps },
+                        autoRetry = settings.autoRetry,
+                        onProgress = { progress -> emitDbProgress(progress) },
+                    )
+                }
+            }
+
             EngineType.HLS_PLAYLIST -> {
                 engine.downloadHlsPlaylist(
                     downloadId = item.id,
@@ -290,7 +481,7 @@ class DownloadCoordinator(
                     val audioExt = if (item.ext.equals("webm", true)) "webm" else "m4a"
                     val audioTemp = File(mediaStoreWriter.tempDirectory(), "aud_${item.id}.$audioExt")
 
-                    engine.downloadFile(
+                    downloadViaEngine(
                         downloadId = item.id,
                         url = item.resolvedUrl,
                         destTempFile = videoTemp,
@@ -304,7 +495,7 @@ class DownloadCoordinator(
                     )
 
                     downloadDao.updateStateAndError(item.id, DownloadState.MERGING.key, null, null)
-                    engine.downloadFile(
+                    downloadViaEngine(
                         downloadId = "${item.id}_aud",
                         url = audioUrl,
                         destTempFile = audioTemp,
@@ -318,6 +509,7 @@ class DownloadCoordinator(
                     )
 
                     val mergedOk = MediaMuxerHelper.muxVideoAndAudio(
+                        context = context,
                         videoFile = videoTemp,
                         audioFile = audioTemp,
                         outputFile = tempFile,
@@ -327,12 +519,19 @@ class DownloadCoordinator(
                         videoTemp.delete()
                         audioTemp.delete()
                     } else {
-                        videoTemp.copyTo(tempFile, overwrite = true)
+                        // Never silently ship a video-only file for a
+                        // Video+Audio format: fail loudly so the user sees
+                        // the real reason (previously copied the silent
+                        // video and marked the download completed).
                         videoTemp.delete()
                         audioTemp.delete()
+                        throw java.io.IOException(
+                            "Could not merge the separate audio/video streams into one file. " +
+                                "Try a progressive (combined) format instead.",
+                        )
                     }
                 } else {
-                    engine.downloadFile(
+                    downloadViaEngine(
                         downloadId = item.id,
                         url = item.resolvedUrl,
                         destTempFile = tempFile,
@@ -435,7 +634,10 @@ class DownloadCoordinator(
             activeJobs[downloadId]?.cancel()
             activeJobs.remove(downloadId)
             val item = downloadDao.getById(downloadId)
-            item?.tempPath?.let { runCatching { File(it).delete() } }
+            item?.tempPath?.let {
+                runCatching { File(it).delete() }
+                mdmEngine?.discardState(File(it))
+            }
             segmentDao.deleteForDownload(downloadId)
             downloadDao.updateStateAndError(downloadId, DownloadState.CANCELLED.key, null, null)
         }
@@ -446,7 +648,10 @@ class DownloadCoordinator(
             activeJobs[downloadId]?.cancel()
             activeJobs.remove(downloadId)
             val item = downloadDao.getById(downloadId)
-            item?.tempPath?.let { runCatching { File(it).delete() } }
+            item?.tempPath?.let {
+                runCatching { File(it).delete() }
+                mdmEngine?.discardState(File(it))
+            }
             if (deleteSavedFile) {
                 mediaStoreWriter.deleteSavedFile(item?.finalUri)
             }
@@ -478,26 +683,41 @@ class DownloadCoordinator(
     }
 
     fun restoreInterruptedOnStartup(fromBoot: Boolean = false) {
-        scope.launch {
-            val settings = settingsStore.settings.first()
-            if (fromBoot && !settings.resumeOnBoot) return@launch
-            val unfinished = downloadDao.getUnfinished()
-            var anyQueued = false
-            unfinished.forEach { item ->
-                if (item.state == DownloadState.DOWNLOADING.key ||
-                    item.state == DownloadState.FETCHING.key ||
-                    item.state == DownloadState.MERGING.key
-                ) {
+        scope.launch { restoreInterrupted(fromBoot) }
+    }
+
+    /**
+     * Re-queues interrupted downloads (DOWNLOADING/FETCHING/MERGING → QUEUED)
+     * and schedules the queue. Returns the unfinished items that are active
+     * or recoverable, so the UI can restore the active-session sheet.
+     * Suspends so startup ordering is deterministic (no async race with UI).
+     */
+    suspend fun restoreInterrupted(fromBoot: Boolean = false): List<DownloadEntity> {
+        val settings = settingsStore.settings.first()
+        if (fromBoot && !settings.resumeOnBoot) return emptyList()
+        val unfinished = downloadDao.getUnfinished()
+        var anyQueued = false
+        val recoverable = unfinished.filter { item ->
+            when (item.state) {
+                DownloadState.DOWNLOADING.key,
+                DownloadState.FETCHING.key,
+                DownloadState.MERGING.key,
+                -> {
                     downloadDao.updateStateAndError(item.id, DownloadState.QUEUED.key, null, null)
                     anyQueued = true
-                } else if (item.state == DownloadState.QUEUED.key) {
-                    anyQueued = true
+                    true
                 }
-            }
-            if (anyQueued) {
-                scheduleQueue()
+                DownloadState.QUEUED.key -> {
+                    anyQueued = true
+                    true
+                }
+                else -> false
             }
         }
+        if (anyQueued) {
+            scheduleQueue()
+        }
+        return recoverable
     }
 
     fun swapOrder(first: DownloadEntity, second: DownloadEntity) {

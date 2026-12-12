@@ -1,0 +1,121 @@
+# Vendored verbatim from https://github.com/anefzaoui/misterdownloadmanager
+# crates/engine/Cargo.toml @ d2fd45b, with NAMAO-specific adaptations marked
+# "NAMAO patch" (GPL-3.0-or-later; see ../NOTICE.md). Upstream desktop-only
+# crates (app/cli/ipc/tools/...) are not vendored: NAMAO integrates the
+# engine crate only, exactly as upstream's own Android app does for its
+# native library (upstream crates/android depends on the full app; NAMAO's
+# namao-mdm bridge depends on this engine crate alone).
+[package]
+name = "mdm-engine"
+description = "MDM download engine: dynamic segmentation, workers, resume"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+# NAMAO patch: upstream default is ["browser-connection"] (wreq/BoringSSL,
+# needs CMake+NASM+libclang). NAMAO's workspace dep uses default-features=false,
+# so the engine builds without BoringSSL; browserlike.rs compiles to its
+# upstream stub. Re-enable deliberately only with the full toolchain.
+default = []
+# The browser-like connection for sites whose bot check refuses MDM's own (#668,
+# src/browserlike.rs). Without it a bot check's refusal stands (the browser takes the download).
+browser-connection = ["dep:wreq", "dep:wreq-util", "dep:rustls-native-certs"]
+# NAMAO patch: PAC proxy scripts (src/pac.rs, QuickJS). Off by default and
+# unsupported on Android (upstream generates QuickJS bindings with bindgen/
+# libclang for Android; the Android app has no PAC concept). With it off,
+# Proxy::Pac falls back to the system proxy, as upstream does when a script
+# does not run.
+pac = ["dep:rquickjs"]
+
+[dependencies]
+wreq = { workspace = true, optional = true }
+wreq-util = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+webpki-root-certs.workspace = true
+# Mozilla's name constraints, which webpki-root-certs' plain certificates don't carry (tls.rs).
+webpki-roots.workspace = true
+bytes.workspace = true
+craft-atomic.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+percent-encoding.workspace = true
+reqwest.workspace = true
+cookie_store.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+httpdate.workspace = true
+sha2.workspace = true
+md-5.workspace = true
+sha1.workspace = true
+crc32fast.workspace = true
+# Files taken out of a ZIP on its server (src/remotezip.rs, #1775): Deflate (already in the tree).
+flate2.workspace = true
+# Content codings (src/coding.rs, #2643): Brotli and Zstandard bodies decoded once they have
+# arrived (both already in the tree: the app's catalogs, the browser-like connection's wreq).
+brotli-decompressor = "6.4.0"
+zstd = { version = "0.14.3", default-features = false }
+base64.workspace = true
+hex.workspace = true
+# Proxy auto-config scripts (src/pac.rs): QuickJS. NAMAO patch: optional, see
+# the `pac` feature above. Upstream also adds a bindgen variant for Android;
+# dropped here because the feature is not built for Android at all.
+rquickjs = { version = "0.14.0", default-features = false, features = ["std"], optional = true }
+suppaftp.workspace = true
+tokio-socks.workspace = true
+hickory-resolver.workspace = true
+socket2.workspace = true
+network-interface.workspace = true
+hyper-util.workspace = true
+# The client's connector timed, a layer around it (src/server.rs; already in the tree).
+tower-layer = "0.3.3"
+tower-service = "0.3.3"
+# A name shortened to fit a path is cut between characters as they show (#1102; already in the tree).
+unicode-segmentation = "1.13.3"
+# hyper-util's proxy matcher takes an http::Uri (already in the tree through reqwest).
+http = "1.5.0"
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+tokio-rustls.workspace = true
+
+# The system's CA bundle on Linux and the BSDs, read once and kept (src/tls.rs `system_roots`,
+# #2640); already in the tree through rustls-platform-verifier there.
+[target.'cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))'.dependencies]
+rustls-native-certs.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Sparse part files (src/sparse.rs, D-008 amendment) and the free-space probe (src/disk.rs).
+windows-sys.workspace = true
+# Windows' own proxy settings for "Use system settings", without the environment's (src/net.rs, #2228);
+# the version hyper-util already reads them with.
+windows-registry = "0.6.1"
+
+[target.'cfg(unix)'.dependencies]
+# The free-space probe (src/disk.rs): statvfs and statfs, safely (already in the tree).
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+# The free-space probe (src/disk.rs) asks for the space Finder shows, purgeable space included
+# (already in the tree through security-framework).
+core-foundation = "0.10.1"
+core-foundation-sys = "0.8.7"
+
+[dev-dependencies]
+# NAMAO patch: upstream's dev-deps also include cap (tests/memory.rs, not
+# vendored — its tests/ dir is excluded except tests/data fixtures the
+# in-src tests include_str!). Vendored labserver(rcgen) restore the rest:
+mdm-labserver.workspace = true
+rcgen.workspace = true
+tempfile = "3.27.0"
+proptest = "1.12.0"
+sysinfo = { version = "0.40.0", default-features = false, features = ["disk"] }
+# Brotli bodies for the content coding tests (src/coding.rs; already in the tree: the app's build).
+brotli = "9.1.1"
+# The limiter's tests run on Tokio's paused clock (src/limiter.rs, #621).
+tokio = { workspace = true, features = ["test-util"] }

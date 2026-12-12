@@ -16,7 +16,7 @@ data class DownloadRoute(
 object DownloadRouter {
 
     private const val TWO_MB = 2L * 1024L * 1024L
-    private const val FIFTEEN_MB = 15L * 1024L * 1024L
+    private const val TWELVE_MB = 12L * 1024L * 1024L
 
     fun scaleConnectionsForSize(preferredConnections: Int, knownSizeBytes: Long?): Int {
         val clamped = preferredConnections.coerceIn(1, 16)
@@ -26,7 +26,7 @@ object DownloadRouter {
         return when {
             knownSizeBytes <= 512_000L -> 1
             knownSizeBytes < TWO_MB -> clamped.coerceAtMost(2)
-            knownSizeBytes < FIFTEEN_MB -> clamped.coerceAtMost(4)
+            knownSizeBytes < TWELVE_MB -> clamped.coerceAtMost(6)
             else -> clamped
         }
     }
@@ -74,7 +74,12 @@ object DownloadRouter {
      * rows from DASH video-only streams paired with compatible audio, and sorts descending.
      */
     fun prepareDisplayFormats(rawFormats: List<FormatOption>): List<FormatOption> {
-        val valid = rawFormats.filter { it.url.startsWith("http") }
+        val valid = rawFormats.filter { fmt ->
+            fmt.url.startsWith("http") &&
+                !fmt.ext.equals("mhtml", ignoreCase = true) &&
+                !fmt.protocol.equals("mhtml", ignoreCase = true) &&
+                !fmt.vcodec.equals("images", ignoreCase = true)
+        }
         if (valid.isEmpty()) return emptyList()
 
         // Deduplicate native combined formats by (height, fps, ext)
@@ -140,8 +145,13 @@ object DownloadRouter {
             .groupBy { "${it.height}_${it.fps}" }
 
         for ((resKey, candidates) in videoByResolution) {
-            // Prefer MP4 (H.264/HEVC) candidate for maximum compatibility with MediaMuxer & players
-            val preferred = candidates.firstOrNull { it.ext.equals("mp4", true) } ?: candidates.first()
+            // Prefer H.264 (avc1) / HEVC MP4 for maximum Android MediaMuxer compatibility (even on 1GB+ files)
+            val preferred = candidates.firstOrNull {
+                it.ext.equals("mp4", true) &&
+                    (it.vcodec.contains("avc", true) || it.vcodec.contains("h264", true))
+            } ?: candidates.firstOrNull {
+                it.ext.equals("mp4", true) && !it.vcodec.contains("av01", true)
+            } ?: candidates.firstOrNull { it.ext.equals("mp4", true) } ?: candidates.first()
             val pairedAudio = if (preferred.ext.equals("webm", true)) bestWebmAudio else bestM4aAudio
             if (pairedAudio != null) {
                 // Skip if native progressive exists at exact same resolution & non-MP4, otherwise keep native + HD merged
@@ -178,6 +188,7 @@ object DownloadRouter {
         return formats.sortedWith(
             compareByDescending<FormatOption> { it.height }
                 .thenByDescending { it.fps }
+                .thenByDescending { if (it.formatId.equals("hd", ignoreCase = true)) 1 else 0 }
                 .thenByDescending { it.tbrKbps ?: 0.0 }
                 .thenByDescending { it.effectiveSizeBytes ?: 0L }
                 .thenBy { it.ext },
@@ -187,13 +198,8 @@ object DownloadRouter {
     fun pickBestVideo(formats: List<FormatOption>): FormatOption? {
         val combined = sortFormatsDescending(formats.filter { it.isCombined })
         val videoOnly = sortFormatsDescending(formats.filter { it.isVideoOnly })
-        val bestCombined = combined.firstOrNull()
-        val bestVideoOnly = videoOnly.firstOrNull()
-        return when {
-            bestCombined != null && bestVideoOnly != null ->
-                if (bestVideoOnly.height > bestCombined.height) bestVideoOnly else bestCombined
-            else -> bestCombined ?: bestVideoOnly ?: formats.firstOrNull()
-        }
+        // Always prefer combined (progressive or auto-merge Video+Audio) so audio is included
+        return combined.firstOrNull() ?: videoOnly.firstOrNull() ?: formats.firstOrNull()
     }
 
     fun pickBestAudio(formats: List<FormatOption>, preferredExt: String? = null): FormatOption? {
